@@ -1,0 +1,142 @@
+<script setup lang="ts">
+interface NewsArticle {
+  source: string
+  title: string
+  description: string
+  url: string
+  publishedAt: string
+  translatedTitle?: string
+}
+
+interface NewsSummary {
+  conclusion: string
+  highlights: string[]
+  disclaimer: string
+  translatedTitles: string[]
+  generatedAt: string
+}
+
+const props = defineProps<{
+  articles: NewsArticle[]
+  summary: NewsSummary
+  loading: boolean
+  error: string
+  fetchedAt: string
+}>()
+
+function formatDate(value: string): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '日期未知'
+
+  return new Intl.DateTimeFormat('zh-TW', {
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+    timeZone: 'Asia/Taipei',
+  }).format(date)
+}
+</script>
+
+<template>
+  <section id="news" class="module news-module" aria-labelledby="news-title">
+    <div class="module-head">
+      <div class="module-title">
+        <span class="number" aria-hidden="true">08</span>
+        <div>
+          <p class="label">今天的消息</p>
+          <h2 id="news-title">新聞 AI 整理摘要</h2>
+        </div>
+      </div>
+      <span class="tag">{{ loading ? '整理中…' : `${articles.length} 則來源` }}</span>
+    </div>
+
+    <p v-if="loading" class="summary-lead">正在整理今天和你有關的新聞…</p>
+    <p v-else-if="error" class="summary-lead news-placeholder">今天的新聞摘要還沒準備好。</p>
+    <p v-else class="summary-lead">{{ summary.conclusion }}</p>
+    <p v-if="error" class="summary-note summary-warning" role="status">{{ error }}</p>
+    <p v-else class="summary-note">{{ summary.disclaimer }}</p>
+
+    <details v-if="summary.highlights.length > 0" class="summary-details">
+      <summary>展開新聞重點</summary>
+      <ul>
+        <li v-for="highlight in summary.highlights" :key="highlight">{{ highlight }}</li>
+      </ul>
+    </details>
+
+    <div v-if="articles.length > 0" class="news-list">
+      <a
+        v-for="article in articles"
+        :key="article.url"
+        class="news-card"
+        :href="article.url"
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        <div>
+          <strong>{{ article.translatedTitle || article.title }}</strong>
+          <span>{{ article.source || '來源未標示' }} · {{ formatDate(article.publishedAt) }}</span>
+        </div>
+        <span class="news-arrow" aria-hidden="true">↗</span>
+      </a>
+    </div>
+    <p v-else-if="!loading" class="transaction-empty-copy">目前找不到和持股關聯的新聞。</p>
+
+    <p v-if="fetchedAt" class="footnote">新聞來源更新於 {{ formatDate(fetchedAt) }}；點擊標題可閱讀原文。</p>
+  </section>
+</template>
+
+<style scoped>
+.news-module {
+  scroll-margin-top: 20px;
+}
+
+.news-placeholder {
+  color: var(--muted);
+}
+
+.news-list {
+  display: grid;
+  margin-top: 21px;
+  border-top: 1px solid var(--line-light);
+}
+
+.news-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 13px 0;
+  border-bottom: 1px solid var(--line-light);
+}
+
+.news-card:hover strong {
+  color: var(--terracotta);
+}
+
+.news-card > div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.news-card strong {
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 650;
+}
+
+.news-card span {
+  color: var(--quiet);
+  font-family: var(--mono);
+  font-size: 9px;
+}
+
+.news-arrow {
+  flex: 0 0 auto;
+  color: var(--terracotta) !important;
+  font-family: var(--sans) !important;
+  font-size: 16px !important;
+}
+</style>

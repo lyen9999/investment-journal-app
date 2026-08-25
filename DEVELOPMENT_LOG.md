@@ -1,0 +1,110 @@
+# Development Log
+
+這份檔案是本專案的開發紀錄與作品集素材來源。內容以事實、可驗證證據和 AI 協作過程為準，不記錄個人投資資料。
+
+<!--
+每日區塊格式：
+
+## YYYY-MM-DD
+### 原始紀錄
+- 完成：
+- 原因：
+- 結果／證據：
+- 下一步／未解決：
+- AI 協作：任務；我的判斷／修改；驗證方式
+
+### 每日摘要（AI 生成）
+- 改動與結果：
+- 證據／狀態：
+
+每週區塊格式：
+
+## 每週總結｜YYYY-MM-DD～YYYY-MM-DD
+- 交付成果：
+- 展現能力：只列有證據的面向
+- 問題與解法：
+- AI 協作證據：
+- 未驗證／下一步：
+- LinkedIn draft：英文、未發布
+
+每月區塊格式：
+
+## 月度總結｜YYYY-MM
+- 里程碑：
+- 能力與證據：
+- 趨勢與限制：
+- Mermaid visualization：
+-->
+
+## 2026-08-18
+### 原始紀錄（自動整理）
+- 完成：建立本開發日誌與每日／每週／每月回報規格；repo 目前有未提交的投資組合計算、交易流程、Supabase 登入／保存與資料庫設定變更。
+- 原因：原因未記錄。
+- 結果／證據：`npm run check:portfolio` 通過；應用整體流程與 Supabase 實際連線尚未驗證；目前變更仍未提交。
+- 下一步／未解決：補做應用流程驗證與 Supabase 環境驗證；確認後再提交變更。
+- AI 協作：本日對話已建立日誌與回報流程；app 功能變更的 AI 協作細節未記錄，不評估相關能力。
+
+### 每日摘要（AI 生成）
+- 建立可累積為作品集素材的開發日誌與自動回報流程。
+- repo 新增投資組合計算、交易保存、Google／Supabase 整合與資料庫 RLS 設定；目前均為未提交變更。
+- `npm run check:portfolio` 已通過；應用整體流程與雲端連線仍待驗證。
+
+## 2026-08-19
+### 原始紀錄（自動整理）
+- 完成：新增 server-side 行情代理；前端加入行情更新、投資筆記的新增／讀取、登入後雲端載入，以及對應的 responsive UI。
+- 原因：原因未記錄。
+- 結果／證據：`npm run check:portfolio` 通過；行情 API、Google／Supabase 登入、筆記保存與完整 UI 流程尚未實際驗證；變更仍未提交。
+- 下一步／未解決：執行 app build 與手動驗證；確認行情 API 金鑰、Supabase schema／RLS 與 runtime 環境設定。
+- AI 協作：本日對話沒有 app 功能實作的協作紀錄，不評估相關能力。
+
+### 每日摘要（AI 生成）
+- 新增行情代理與前端行情更新，外部 API 金鑰留在 server runtime config。
+- 新增投資筆記的雲端讀寫與登入後載入，並補上 UI 表單與 responsive layout。
+- `npm run check:portfolio` 通過；API、Supabase 與完整 UI 流程待驗證，變更尚未提交。
+
+## 2026-08-20
+### 原始紀錄（自動整理）
+- 完成：新增 AI 今日結論 server endpoint 與 OpenAI runtime 設定；前端接上結構化摘要、投資筆記編輯／刪除，以及對應的 Supabase `updated_at` 與 RLS 權限。
+- 原因：原因未記錄。
+- 結果／證據：`npm run check:portfolio` 與 `npm run build` 均通過；OpenAI API 金鑰、Supabase 連線、API 錯誤路徑與瀏覽器流程尚未實際驗證；變更仍未提交。
+- 下一步／未解決：補做環境設定與登入、行情、AI 結論、筆記 CRUD 的手動流程驗證；確認外部 API 失敗時的 fallback 行為。
+- AI 協作：本日對話沒有 app 功能實作的協作紀錄，不評估相關能力。
+
+### 每日摘要（AI 生成）
+- 新增 AI 今日結論 API，使用 server-side OpenAI 設定與結構化回傳；前端可顯示摘要與細節。
+- 投資筆記新增編輯／刪除，Supabase schema 與 RLS 同步補上更新與刪除權限。
+- `npm run check:portfolio`、`npm run build` 通過；外部服務與完整 UI 流程待驗證，變更尚未提交。
+
+## 2026-08-21
+### 原始紀錄（自動整理）
+- 完成：新增新聞來源代理、Gemini 新聞摘要 endpoint，並將新聞摘要 UI 拆為 `NewsDigest` 元件接回主頁。
+- 原因：原因未記錄。
+- 結果／證據：`npm run check:portfolio` 與 `npm run build` 均通過；build 產生新聞與 Gemini server route；外部 API 金鑰、錯誤路徑與瀏覽器流程尚未實際驗證；變更仍未提交。
+- 下一步／未解決：補做新聞來源、Gemini 摘要與登入後完整 UI 流程驗證，確認無金鑰或外部服務失敗時的 fallback 顯示。
+- AI 協作：本日對話沒有 app 功能實作的協作紀錄，不評估相關能力。
+
+### 每日摘要（AI 生成）
+- 新增新聞 API 與 Gemini 摘要流程，並以 `NewsDigest` 元件呈現來源、重點與免責提醒。
+- `npm run check:portfolio`、`npm run build` 均通過，新聞與 Gemini server route 已納入 production build。
+- 外部 API、金鑰設定、錯誤 fallback 與瀏覽器流程仍待驗證；目前變更未提交。
+
+## 每週總結｜2026-08-17～2026-08-23
+- 交付成果：完成投資組合計算與交易流程、行情代理、投資筆記雲端 CRUD、今日 AI 結論，以及新聞來源代理、Gemini 摘要與 `NewsDigest` UI；目前皆為進行中／未提交變更。
+- 展現能力：有證據的是需求／交付規格整理與 AI 協作規則設計：使用者明確要求隱私限制、可追溯證據、未驗證標記、週報與 LinkedIn 素材。app 功能的使用者拆解、取捨與修改未記錄，不延伸評估為程式能力。
+- 問題與解法：外部 API、Supabase、登入與瀏覽器流程尚未連線驗證；程式已採 server-side 金鑰、輸入限制、結構化回傳、錯誤狀態與 RLS，但這些仍需實際環境驗證。
+- AI 協作證據：AI 協助檢視專案狀態、執行既有檢查與整理日誌；`npm run check:portfolio`（本週再次通過）與 `npm run build`（8/20、8/21 通過）是目前可追溯證據，未將自動結果冒充使用者測試能力。
+- 未驗證／下一步：repo 仍只有初始 commit，工作樹有大量未提交變更；下一步應補做完整手動流程、外部服務成功／失敗路徑與環境設定驗證，再由使用者審查後提交。
+
+### LinkedIn draft（English, AI-assisted development, not published）
+
+I worked on an AI-assisted development iteration for a Nuxt investment journal.
+
+**Problem:** The application needed a source-backed way to show recent, relevant news and summarize it without exposing third-party API keys in the browser or presenting generated text as investment advice.
+
+**Breakdown and AI collaboration:** The documented implementation separates the work into a server-side news proxy, bounded article input, a structured Gemini summarization endpoint, and a focused Vue `NewsDigest` component. AI assisted with implementation and review; the available record does not claim undocumented user decisions or prompts.
+
+**Review and verification:** The code includes input limits, URL filtering, server-only runtime keys, structured response validation, and neutral disclaimers. `npm run check:portfolio` and `npm run build` passed. Live NewsAPI／Gemini credentials, failure paths, and browser flows remain unverified.
+
+**Result:** The production build includes the news and summary routes, and the UI can render sources, highlights, timestamps, and fallback states.
+
+**Reflection:** The next step is to validate live integrations and record the user’s review decisions, so AI-assisted implementation can be evaluated by evidence rather than by code output alone.
