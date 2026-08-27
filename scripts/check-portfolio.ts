@@ -18,6 +18,7 @@ import {
   toWatchConditionInsertFields,
   type WatchConditionState,
 } from '../app/utils/watch-conditions.ts'
+import { parseAssetSnapshotRow } from '../app/utils/asset-snapshots.ts'
 
 let portfolio = emptyPortfolio({ TWD: 10_000 })
 
@@ -155,6 +156,22 @@ assert.throws(
   () => replayTrades(initialPortfolio, replayedTransactions.filter((trade) => trade.id !== 'buy-first')),
   /找不到要賣出的持股/,
 )
+
+assert.deepEqual(parseAssetSnapshotRow({
+  id: 'snapshot-1',
+  snapshot_date: '2026-08-27',
+  total_value: '10000.5',
+  stock_value: '8000.5',
+  cash_value: '2000',
+  created_at: '2026-08-27T01:00:00.000Z',
+}), {
+  id: 'snapshot-1',
+  snapshotDate: '2026-08-27',
+  totalValue: 10000.5,
+  stockValue: 8000.5,
+  cashValue: 2000,
+  createdAt: '2026-08-27T01:00:00.000Z',
+})
 
 const goal = normalizeGoalDraft({
   name: '  自住房準備金  ',

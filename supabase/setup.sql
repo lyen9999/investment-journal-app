@@ -387,6 +387,32 @@ create policy "Users can delete ended watch conditions"
     and lifecycle_state = 'ended'
   );
 
+create table if not exists public.daily_asset_snapshots (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  snapshot_date date not null,
+  total_value numeric(20, 2) not null check (total_value >= 0),
+  stock_value numeric(20, 2) not null check (stock_value >= 0),
+  cash_value numeric(20, 2) not null check (cash_value >= 0),
+  created_at timestamptz not null default now(),
+  unique (user_id, snapshot_date)
+);
+
+alter table public.daily_asset_snapshots enable row level security;
+
+revoke all on table public.daily_asset_snapshots from anon;
+grant select, insert on table public.daily_asset_snapshots to authenticated;
+
+drop policy if exists "Users can read their own daily asset snapshots" on public.daily_asset_snapshots;
+create policy "Users can read their own daily asset snapshots"
+  on public.daily_asset_snapshots for select to authenticated
+  using ((select auth.uid()) = user_id);
+
+drop policy if exists "Users can create their own daily asset snapshots" on public.daily_asset_snapshots;
+create policy "Users can create their own daily asset snapshots"
+  on public.daily_asset_snapshots for insert to authenticated
+  with check ((select auth.uid()) = user_id);
+
 create table if not exists public.journal_entries (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,

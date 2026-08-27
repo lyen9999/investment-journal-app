@@ -4,6 +4,7 @@ import type { User } from '@supabase/supabase-js'
 import GoalForm from './components/goals/GoalForm.vue'
 import GoalList from './components/goals/GoalList.vue'
 import NewsDigest from './components/NewsDigest.vue'
+import AssetSnapshotChart from './components/snapshots/AssetSnapshotChart.vue'
 import InitialPortfolioForm from './components/transactions/InitialPortfolioForm.vue'
 import TradeForm from './components/transactions/TradeForm.vue'
 import TransactionList from './components/transactions/TransactionList.vue'
@@ -19,6 +20,7 @@ import {
 } from './utils/portfolio'
 import { useInvestmentSupabase } from './utils/supabase'
 import { normalizeGoalDraft, parseGoalRow } from './utils/goals'
+import { parseAssetSnapshotRow } from './utils/asset-snapshots'
 import {
   normalizeWatchConditionDraft,
   parseWatchConditionRow,
@@ -33,6 +35,7 @@ import type {
   TransactionRecord,
 } from './utils/portfolio'
 import type { Goal, GoalDraft } from './utils/goals'
+import type { AssetSnapshot } from './utils/asset-snapshots'
 import type { WatchCondition, WatchConditionDraft } from './utils/watch-conditions'
 
 interface JournalEntry {
@@ -236,6 +239,9 @@ const newsSummary = shallowRef<NewsSummary>({ ...defaultNewsSummary })
 const newsLoading = shallowRef(false)
 const newsError = shallowRef('')
 const newsFetchedAt = shallowRef('')
+const assetSnapshots = shallowRef<AssetSnapshot[]>([])
+const snapshotLoading = shallowRef(false)
+const snapshotError = shallowRef('')
 const journalForm = reactive({
   entryDate: '',
   content: '',
@@ -453,6 +459,9 @@ function resetPreviewState(): void {
   newsSummary.value = { ...defaultNewsSummary }
   newsError.value = ''
   newsFetchedAt.value = ''
+  assetSnapshots.value = []
+  snapshotLoading.value = false
+  snapshotError.value = ''
 }
 
 const newsTermsByHolding: Record<string, string[]> = {
@@ -664,6 +673,62 @@ async function loadNewsSummary(): Promise<void> {
   }
 }
 
+async function loadAssetSnapshots(userId: string): Promise<void> {
+  if (!supabase) return
+
+  snapshotLoading.value = true
+  snapshotError.value = ''
+
+  try {
+    const { data, error } = await supabase
+      .from('daily_asset_snapshots')
+      .select('id, snapshot_date, total_value, stock_value, cash_value, created_at')
+      .eq('user_id', userId)
+      .order('snapshot_date', { ascending: false })
+      .limit(30)
+
+    if (error) throw error
+    assetSnapshots.value = (data ?? []).map(parseAssetSnapshotRow)
+  } catch (error) {
+    snapshotError.value = error instanceof Error ? error.message : '無法讀取每日資產快照'
+  } finally {
+    snapshotLoading.value = false
+  }
+}
+
+async function captureDailyAssetSnapshot(): Promise<void> {
+  if (!supabase || !currentUser.value || isPreviewPortfolio.value || !portfolioId.value) return
+  if (quoteError.value) {
+    snapshotError.value = '行情更新不完整，今天暫不建立資產快照。'
+    return
+  }
+
+  const summary = portfolioSummary.value
+  const round = (value: number) => Math.round(value * 100) / 100
+  const { error } = await supabase
+    .from('daily_asset_snapshots')
+    .insert({
+      user_id: currentUser.value.id,
+      snapshot_date: todayInTaipei(),
+      total_value: round(summary.totalValue),
+      stock_value: round(summary.stockValue),
+      cash_value: round(summary.cashValue),
+    })
+
+  if (error && error.code !== '23505') throw error
+}
+
+async function refreshDailyAssetSnapshots(userId: string): Promise<void> {
+  try {
+    await captureDailyAssetSnapshot()
+  } catch (error) {
+    snapshotError.value = error instanceof Error ? error.message : '今日資產快照無法保存'
+  }
+  const captureError = snapshotError.value
+  await loadAssetSnapshots(userId)
+  if (captureError) snapshotError.value = captureError
+}
+
 async function loadCloudPortfolio(userId: string): Promise<void> {
   if (!supabase) return
 
@@ -716,6 +781,7 @@ async function loadCloudPortfolio(userId: string): Promise<void> {
     await loadGoals(userId)
     await loadWatchConditions(userId)
     await loadMarketPrices(portfolio.value)
+    await refreshDailyAssetSnapshots(userId)
     await loadJournalEntries(userId)
     await loadTodayConclusion()
     await loadNewsSummary()
@@ -1201,6 +1267,7 @@ async function saveInitialPortfolio(state: PortfolioState): Promise<void> {
     portfolio.value = nextPortfolio
     isPreviewPortfolio.value = false
     await loadMarketPrices(nextPortfolio)
+    await refreshDailyAssetSnapshots(currentUser.value.id)
     tradeSuccess.value = '起始資產已設定，可以開始編輯交易紀錄'
   } catch (error) {
     tradeError.value = error instanceof Error ? error.message : '起始資產無法保存，請檢查資料'
@@ -1243,6 +1310,7 @@ async function submitTrade(draft: TradeDraft): Promise<void> {
     transactions.value = sortTransactions([...transactions.value, savedTransaction])
     void (async () => {
       await loadMarketPrices(nextPortfolio)
+      if (currentUser.value) await refreshDailyAssetSnapshots(currentUser.value.id)
       await loadTodayConclusion()
       await loadNewsSummary()
     })()
@@ -1421,6 +1489,7 @@ onUnmounted(() => {
         <a class="nav-link nav-link-active" href="#today" aria-current="page">今日一覽</a>
         <a class="nav-link" href="#news">新聞整理</a>
         <a class="nav-link" href="#portfolio">我的投資</a>
+        <a class="nav-link" href="#snapshots">資產快照</a>
         <a class="nav-link" href="#goals">生活目標</a>
         <a class="nav-link" href="#attention">需要留意</a>
         <a class="nav-link" href="#notes">投資筆記</a>
@@ -1639,10 +1708,27 @@ onUnmounted(() => {
           </section>
         </div>
 
-        <section id="transactions" class="module transaction-empty" aria-labelledby="transactions-title">
+        <section id="snapshots" class="module snapshot-module" aria-labelledby="snapshots-title" :aria-busy="snapshotLoading">
           <div class="module-head">
             <div class="module-title">
               <span class="number" aria-hidden="true">06</span>
+              <div>
+                <p class="label">每天留一個位置</p>
+                <h2 id="snapshots-title">每日資產快照</h2>
+              </div>
+            </div>
+            <span class="tag">最近 30 天</span>
+          </div>
+          <p v-if="snapshotLoading" class="data-status" role="status">正在讀取資產快照…</p>
+          <AssetSnapshotChart v-else :snapshots="assetSnapshots" />
+          <p v-if="snapshotError" class="form-message form-message-error" role="alert">{{ snapshotError }}</p>
+          <p class="footnote">登入並完成行情更新後，每天只保存一次當下的總資產、股票市值與現金。</p>
+        </section>
+
+        <section id="transactions" class="module transaction-empty" aria-labelledby="transactions-title">
+          <div class="module-head">
+            <div class="module-title">
+              <span class="number" aria-hidden="true">07</span>
               <div>
                 <p class="label">完整紀錄</p>
                 <h2 id="transactions-title">交易紀錄</h2>
@@ -1687,7 +1773,7 @@ onUnmounted(() => {
         <section id="notes" class="module journal-module" aria-labelledby="notes-title">
           <div class="module-head">
             <div class="module-title">
-              <span class="number" aria-hidden="true">07</span>
+              <span class="number" aria-hidden="true">08</span>
               <div>
                 <p class="label">留給自己的話</p>
                 <h2 id="notes-title">投資筆記</h2>
