@@ -108,3 +108,16 @@ I worked on an AI-assisted development iteration for a Nuxt investment journal.
 **Result:** The production build includes the news and summary routes, and the UI can render sources, highlights, timestamps, and fallback states.
 
 **Reflection:** The next step is to validate live integrations and record the user’s review decisions, so AI-assisted implementation can be evaluated by evidence rather than by code output alone.
+
+## 2026-08-25
+### 原始紀錄（自動整理）
+- 完成：repo 新增並提交 `4b0484e feat: build personal investment journal`；另新增生活目標表單／清單、目標驗證與進度計算，以及留意條件的資料模型與價格狀態評估邏輯。
+- 原因：原因未記錄。
+- 結果／證據：`npm run check:portfolio` 通過，已涵蓋目標與留意條件的斷言；`npm run build` 通過並產生 `GoalForm`／`GoalList`；生活目標的 Supabase CRUD 與 RLS 已接入，留意條件目前只有 utility／schema，前端與雲端流程待驗證。目標相關增量仍進行中／未提交。
+- 下一步／未解決：補做登入後生活目標新增／編輯／刪除與 Supabase schema 實際驗證；確認留意條件是否要接上前端與行情更新流程，並由使用者審查未提交 diff。
+- AI 協作：本日對話沒有 app 功能需求、提示或修改細節的協作紀錄，不評估相關能力；本次只依 repo、commit 與既有檢查結果整理。
+
+### 每日摘要（AI 生成）
+- 已提交個人投資日誌第一版；今天又加入生活目標的表單、進度顯示、編輯／刪除與 Supabase 權限設定。
+- 新增留意條件的輸入正規化與價格狀態轉換邏輯，並補上自動斷言；目前尚未接到前端與雲端讀寫流程。
+- `npm run check:portfolio`、`npm run build` 均通過；未提交增量與實際登入、資料庫流程仍待驗證。

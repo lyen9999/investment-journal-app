@@ -1,27 +1,35 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, shallowRef } from 'vue'
 import type { User } from '@supabase/supabase-js'
+import GoalForm from './components/goals/GoalForm.vue'
+import GoalList from './components/goals/GoalList.vue'
 import NewsDigest from './components/NewsDigest.vue'
+import InitialPortfolioForm from './components/transactions/InitialPortfolioForm.vue'
+import TradeForm from './components/transactions/TradeForm.vue'
+import TransactionList from './components/transactions/TransactionList.vue'
+import WatchConditionForm from './components/watch-conditions/WatchConditionForm.vue'
+import WatchConditionList from './components/watch-conditions/WatchConditionList.vue'
 import {
-  applyTrade,
   calculatePortfolioSummary,
   emptyPortfolio,
   holdingKey,
   parsePortfolioState,
+  replayTrades,
+  tradeFromDraft,
 } from './utils/portfolio'
 import { useInvestmentSupabase } from './utils/supabase'
+import { normalizeGoalDraft, parseGoalRow } from './utils/goals'
+import { normalizeWatchConditionDraft, parseWatchConditionRow } from './utils/watch-conditions'
 import type {
   Currency,
   Market,
   PortfolioState,
   Trade,
-  TradeSide,
+  TradeDraft,
+  TransactionRecord,
 } from './utils/portfolio'
-
-interface TransactionRecord extends Trade {
-  id: string
-  occurredAt: string
-}
+import type { Goal, GoalDraft } from './utils/goals'
+import type { WatchCondition, WatchConditionDraft } from './utils/watch-conditions'
 
 interface JournalEntry {
   id: string
@@ -53,6 +61,8 @@ interface NewsSummary {
   translatedTitles: string[]
   generatedAt: string
 }
+
+const watchConditionSelect = 'id, market, symbol, target_type, condition_type, threshold, enabled, evaluation_state, lifecycle_state, last_value, last_data_date, triggered_at, ended_at, viewed_at, created_at, updated_at'
 
 useHead({
   title: '今日一覽｜投資日誌',
@@ -103,6 +113,57 @@ const demoPrices: Record<string, number> = {
   [holdingKey('US', 'VOO')]: 845.57,
 }
 
+const demoGoals: Goal[] = [
+  {
+    id: 'demo-goal-home',
+    name: '六年後的自住房準備金',
+    targetAmount: 5_000_000,
+    currentAmount: 1_730_000,
+    targetDate: '2032-06-30',
+    createdAt: '2026-08-18T00:00:00.000Z',
+    updatedAt: '2026-08-18T00:00:00.000Z',
+  },
+]
+
+const demoWatchConditions: WatchCondition[] = [
+  {
+    id: 'demo-watch-2330',
+    market: 'TW',
+    symbol: '2330',
+    targetType: 'holding',
+    conditionType: 'price_below',
+    threshold: 1_000,
+    enabled: true,
+    evaluationState: 'attention',
+    lifecycleState: 'active',
+    lastValue: 982,
+    lastDataDate: '2026-08-17',
+    triggeredAt: '2026-08-17T08:00:00.000Z',
+    endedAt: null,
+    viewedAt: null,
+    createdAt: '2026-08-17T08:00:00.000Z',
+    updatedAt: '2026-08-17T08:00:00.000Z',
+  },
+  {
+    id: 'demo-watch-0050',
+    market: 'TW',
+    symbol: '0050',
+    targetType: 'holding',
+    conditionType: 'price_above',
+    threshold: 140,
+    enabled: true,
+    evaluationState: 'normal',
+    lifecycleState: 'active',
+    lastValue: 147.6,
+    lastDataDate: '2026-08-17',
+    triggeredAt: null,
+    endedAt: null,
+    viewedAt: null,
+    createdAt: '2026-08-17T08:00:00.000Z',
+    updatedAt: '2026-08-17T08:00:00.000Z',
+  },
+]
+
 const defaultTodayConclusion: TodayConclusion = {
   conclusion: '登入後，這裡會根據你的投資資料整理今天的結論。',
   details: [
@@ -130,11 +191,15 @@ const quoteLoading = shallowRef(false)
 const quoteError = shallowRef('')
 const quoteUpdatedAt = shallowRef('')
 const savingTrade = shallowRef(false)
+const settingInitialPortfolio = shallowRef(false)
 const isPreviewPortfolio = shallowRef(true)
 const portfolio = shallowRef<PortfolioState>(demoPortfolio)
+const initialPortfolio = shallowRef<PortfolioState | null>(null)
 const marketPrices = shallowRef<Record<string, number>>({ ...demoPrices })
 const transactions = shallowRef<TransactionRecord[]>([])
 const showTradeForm = shallowRef(false)
+const editingTransactionId = shallowRef<string | null>(null)
+const deletingTransactionId = shallowRef<string | null>(null)
 const tradeError = shallowRef('')
 const tradeSuccess = shallowRef('')
 const journalEntries = shallowRef<JournalEntry[]>([])
@@ -144,6 +209,21 @@ const journalError = shallowRef('')
 const journalSuccess = shallowRef('')
 const editingJournalId = shallowRef<string | null>(null)
 const deletingJournalId = shallowRef<string | null>(null)
+const goals = shallowRef<Goal[]>(demoGoals)
+const goalLoading = shallowRef(false)
+const goalSaving = shallowRef(false)
+const goalError = shallowRef('')
+const goalSuccess = shallowRef('')
+const showGoalForm = shallowRef(false)
+const editingGoalId = shallowRef<string | null>(null)
+const deletingGoalId = shallowRef<string | null>(null)
+const watchConditions = shallowRef<WatchCondition[]>(demoWatchConditions)
+const watchLoading = shallowRef(false)
+const watchSaving = shallowRef(false)
+const watchError = shallowRef('')
+const watchSuccess = shallowRef('')
+const showWatchForm = shallowRef(false)
+const updatingWatchConditionId = shallowRef<string | null>(null)
 const todayConclusion = shallowRef<TodayConclusion>({ ...defaultTodayConclusion })
 const todayConclusionLoading = shallowRef(false)
 const todayConclusionError = shallowRef('')
@@ -152,27 +232,10 @@ const newsSummary = shallowRef<NewsSummary>({ ...defaultNewsSummary })
 const newsLoading = shallowRef(false)
 const newsError = shallowRef('')
 const newsFetchedAt = shallowRef('')
-const tradeForm = reactive<{
-  side: TradeSide
-  market: Market
-  symbol: string
-  quantity: string
-  price: string
-}>({
-  side: 'buy',
-  market: 'TW',
-  symbol: '',
-  quantity: '',
-  price: '',
-})
 const journalForm = reactive({
   entryDate: '',
   content: '',
 })
-
-const formCurrency = computed<Currency>(() =>
-  tradeForm.market === 'TW' ? 'TWD' : 'USD',
-)
 
 const portfolioSummary = computed(() =>
   calculatePortfolioSummary(portfolio.value, {
@@ -184,6 +247,22 @@ const portfolioSummary = computed(() =>
 
 const transactionCountLabel = computed(() =>
   transactions.value.length > 0 ? `${transactions.value.length} 筆` : '尚未建立',
+)
+
+const editingTransaction = computed(() =>
+  transactions.value.find((transaction) => transaction.id === editingTransactionId.value) ?? null,
+)
+
+const goalCountLabel = computed(() =>
+  goals.value.length > 0 ? `${goals.value.length} 個` : '尚未建立',
+)
+
+const watchCountLabel = computed(() =>
+  watchConditions.value.length > 0 ? `${watchConditions.value.length} 筆` : '尚未建立',
+)
+
+const editingGoal = computed(() =>
+  goals.value.find((goal) => goal.id === editingGoalId.value) ?? null,
 )
 
 const formatMoney = (value: number, currency: Currency): string =>
@@ -335,8 +414,11 @@ function resetPreviewState(): void {
   portfolioId.value = null
   isPreviewPortfolio.value = true
   portfolio.value = demoPortfolio
+  initialPortfolio.value = null
   marketPrices.value = { ...demoPrices }
   transactions.value = []
+  editingTransactionId.value = null
+  deletingTransactionId.value = null
   quoteLoading.value = false
   quoteError.value = ''
   quoteUpdatedAt.value = ''
@@ -347,6 +429,20 @@ function resetPreviewState(): void {
   deletingJournalId.value = null
   journalForm.entryDate = todayInTaipei()
   journalForm.content = ''
+  goals.value = demoGoals
+  goalLoading.value = false
+  goalError.value = ''
+  goalSuccess.value = ''
+  showGoalForm.value = false
+  editingGoalId.value = null
+  deletingGoalId.value = null
+  watchConditions.value = demoWatchConditions
+  watchLoading.value = false
+  watchSaving.value = false
+  watchError.value = ''
+  watchSuccess.value = ''
+  showWatchForm.value = false
+  updatingWatchConditionId.value = null
   todayConclusion.value = { ...defaultTodayConclusion }
   todayConclusionError.value = ''
   newsArticles.value = []
@@ -384,7 +480,12 @@ async function loadMarketPrices(state: PortfolioState): Promise<void> {
   quoteError.value = ''
   quoteUpdatedAt.value = ''
 
-  if (state.holdings.length === 0) {
+  const symbolKeys = [...new Set([
+    ...state.holdings.map((holding) => holdingKey(holding.market, holding.symbol)),
+    ...watchConditions.value.map((condition) => holdingKey(condition.market, condition.symbol)),
+  ])].slice(0, 20)
+
+  if (symbolKeys.length === 0) {
     marketPrices.value = pricesForPortfolio(state)
     return
   }
@@ -392,9 +493,7 @@ async function loadMarketPrices(state: PortfolioState): Promise<void> {
   quoteLoading.value = true
 
   try {
-    const symbols = [...new Set(
-      state.holdings.map((holding) => holdingKey(holding.market, holding.symbol)),
-    )].join(',')
+    const symbols = symbolKeys.join(',')
     const data = await $fetch<{
       prices: Record<string, number>
       failed: string[]
@@ -411,7 +510,7 @@ async function loadMarketPrices(state: PortfolioState): Promise<void> {
     }
     quoteUpdatedAt.value = data.fetchedAt
     if (data.failed.length > 0) {
-      quoteError.value = '部分持股的最新價格暫時無法更新，畫面先使用最後可用價格。'
+      quoteError.value = '部分標的的最新價格暫時無法更新，畫面先使用最後可用價格。'
     }
   } catch {
     marketPrices.value = {
@@ -451,6 +550,54 @@ async function loadJournalEntries(userId: string): Promise<void> {
     journalError.value = error instanceof Error ? error.message : '無法讀取投資筆記'
   } finally {
     journalLoading.value = false
+  }
+}
+
+async function loadGoals(userId: string): Promise<void> {
+  if (!supabase) return
+
+  goalLoading.value = true
+  goalError.value = ''
+  goals.value = []
+
+  try {
+    const { data, error } = await supabase
+      .from('goals')
+      .select('id, name, target_amount, current_amount, target_date, created_at, updated_at')
+      .eq('user_id', userId)
+      .order('target_date', { ascending: true })
+      .order('created_at', { ascending: true })
+
+    if (error) throw error
+    goals.value = (data ?? []).map(parseGoalRow)
+  } catch (error) {
+    goalError.value = error instanceof Error ? error.message : '無法讀取生活目標'
+  } finally {
+    goalLoading.value = false
+  }
+}
+
+async function loadWatchConditions(userId: string): Promise<void> {
+  if (!supabase) return
+
+  watchLoading.value = true
+  watchError.value = ''
+  watchConditions.value = []
+
+  try {
+    const { data, error } = await supabase
+      .from('watch_conditions')
+      .select(watchConditionSelect)
+      .eq('user_id', userId)
+      .order('enabled', { ascending: false })
+      .order('created_at', { ascending: false })
+
+    if (error) throw error
+    watchConditions.value = (data ?? []).map(parseWatchConditionRow)
+  } catch (error) {
+    watchError.value = error instanceof Error ? error.message : '無法讀取需要留意的條件'
+  } finally {
+    watchLoading.value = false
   }
 }
 
@@ -522,7 +669,7 @@ async function loadCloudPortfolio(userId: string): Promise<void> {
   try {
     const { data: cloudPortfolio, error: portfolioError } = await supabase
       .from('portfolios')
-      .select('id, state')
+      .select('id, state, initial_state')
       .eq('user_id', userId)
       .maybeSingle()
 
@@ -535,11 +682,14 @@ async function loadCloudPortfolio(userId: string): Promise<void> {
       portfolioId.value = cloudPortfolio.id
       isPreviewPortfolio.value = false
       portfolio.value = loadedPortfolio
+      initialPortfolio.value = cloudPortfolio.initial_state
+        ? parsePortfolioState(cloudPortfolio.initial_state)
+        : null
       marketPrices.value = pricesForPortfolio(loadedPortfolio)
 
       const { data: cloudTrades, error: tradesError } = await supabase
         .from('trades')
-        .select('id, side, market, symbol, quantity, price, currency, occurred_at')
+        .select('id, side, market, symbol, quantity, price, currency, occurred_at, created_at')
         .eq('portfolio_id', cloudPortfolio.id)
         .order('occurred_at', { ascending: false })
 
@@ -554,11 +704,14 @@ async function loadCloudPortfolio(userId: string): Promise<void> {
         price: Number(trade.price),
         currency: trade.currency,
         occurredAt: trade.occurred_at,
+        createdAt: trade.created_at,
       }))
 
-      await loadMarketPrices(loadedPortfolio)
     }
 
+    await loadGoals(userId)
+    await loadWatchConditions(userId)
+    await loadMarketPrices(portfolio.value)
     await loadJournalEntries(userId)
     await loadTodayConclusion()
     await loadNewsSummary()
@@ -566,6 +719,251 @@ async function loadCloudPortfolio(userId: string): Promise<void> {
     authError.value = error instanceof Error ? error.message : '無法讀取 Supabase 資料'
   } finally {
     dataLoading.value = false
+  }
+}
+
+function toggleGoalForm(): void {
+  if (showGoalForm.value) {
+    cancelGoalForm()
+    return
+  }
+
+  goalError.value = ''
+  goalSuccess.value = ''
+  editingGoalId.value = null
+  showGoalForm.value = true
+}
+
+function startGoalEdit(goal: Goal): void {
+  goalError.value = ''
+  goalSuccess.value = ''
+  editingGoalId.value = goal.id
+  showGoalForm.value = true
+}
+
+function cancelGoalForm(): void {
+  showGoalForm.value = false
+  editingGoalId.value = null
+  goalError.value = ''
+}
+
+async function saveGoal(draft: GoalDraft): Promise<void> {
+  goalError.value = ''
+  goalSuccess.value = ''
+
+  if (!supabase || !currentUser.value) {
+    goalError.value = '請先使用 Google 登入，才能保存生活目標'
+    return
+  }
+
+  let normalized: GoalDraft
+  try {
+    normalized = normalizeGoalDraft(draft)
+  } catch (error) {
+    goalError.value = error instanceof Error ? error.message : '請檢查生活目標資料'
+    return
+  }
+
+  goalSaving.value = true
+
+  try {
+    const fields = {
+      name: normalized.name,
+      target_amount: normalized.targetAmount,
+      current_amount: normalized.currentAmount,
+      target_date: normalized.targetDate,
+    }
+    const request = editingGoalId.value
+      ? supabase
+          .from('goals')
+          .update({ ...fields, updated_at: new Date().toISOString() })
+          .eq('id', editingGoalId.value)
+          .eq('user_id', currentUser.value.id)
+      : supabase.from('goals').insert({
+          ...fields,
+          user_id: currentUser.value.id,
+        })
+    const { data, error } = await request
+      .select('id, name, target_amount, current_amount, target_date, created_at, updated_at')
+      .single()
+
+    if (error) throw error
+
+    const savedGoal = parseGoalRow(data)
+    const wasEditing = Boolean(editingGoalId.value)
+    goals.value = wasEditing
+      ? goals.value.map((goal) => goal.id === savedGoal.id ? savedGoal : goal)
+      : [...goals.value, savedGoal].sort((a, b) =>
+          a.targetDate.localeCompare(b.targetDate) || a.createdAt.localeCompare(b.createdAt),
+        )
+    cancelGoalForm()
+    goalSuccess.value = wasEditing ? '生活目標已更新' : '生活目標已保存'
+  } catch (error) {
+    goalError.value = error instanceof Error ? error.message : '生活目標無法保存或更新'
+  } finally {
+    goalSaving.value = false
+  }
+}
+
+async function deleteGoal(goal: Goal): Promise<void> {
+  if (!supabase || !currentUser.value) {
+    goalError.value = '請先使用 Google 登入'
+    return
+  }
+  if (!window.confirm(`確定要刪除「${goal.name}」嗎？刪除後無法復原。`)) return
+
+  goalError.value = ''
+  goalSuccess.value = ''
+  deletingGoalId.value = goal.id
+
+  try {
+    const { error } = await supabase
+      .from('goals')
+      .delete()
+      .eq('id', goal.id)
+      .eq('user_id', currentUser.value.id)
+
+    if (error) throw error
+
+    goals.value = goals.value.filter((item) => item.id !== goal.id)
+    if (editingGoalId.value === goal.id) cancelGoalForm()
+    goalSuccess.value = '生活目標已刪除'
+  } catch (error) {
+    goalError.value = error instanceof Error ? error.message : '生活目標無法刪除'
+  } finally {
+    deletingGoalId.value = null
+  }
+}
+
+function toggleWatchForm(): void {
+  if (showWatchForm.value) {
+    cancelWatchForm()
+    return
+  }
+
+  watchError.value = ''
+  watchSuccess.value = ''
+  showWatchForm.value = true
+}
+
+function cancelWatchForm(): void {
+  showWatchForm.value = false
+  watchError.value = ''
+}
+
+async function saveWatchCondition(draft: WatchConditionDraft): Promise<void> {
+  watchError.value = ''
+  watchSuccess.value = ''
+
+  if (!supabase || !currentUser.value) {
+    watchError.value = '請先使用 Google 登入，才能保存需要留意的條件'
+    return
+  }
+
+  let normalized: WatchConditionDraft
+  try {
+    normalized = normalizeWatchConditionDraft(draft)
+  } catch (error) {
+    watchError.value = error instanceof Error ? error.message : '請檢查需要留意的條件'
+    return
+  }
+
+  watchSaving.value = true
+
+  try {
+    const { data, error } = await supabase
+      .from('watch_conditions')
+      .insert({
+        ...normalized,
+        user_id: currentUser.value.id,
+      })
+      .select(watchConditionSelect)
+      .single()
+
+    if (error) throw error
+
+    const savedCondition = parseWatchConditionRow(data)
+    watchConditions.value = [savedCondition, ...watchConditions.value]
+    cancelWatchForm()
+    watchSuccess.value = '需要留意的條件已保存'
+    void loadMarketPrices(portfolio.value)
+  } catch (error) {
+    watchError.value = error instanceof Error ? error.message : '需要留意的條件無法保存'
+  } finally {
+    watchSaving.value = false
+  }
+}
+
+async function markWatchConditionViewed(condition: WatchCondition): Promise<void> {
+  if (!supabase || !currentUser.value) {
+    watchError.value = '請先使用 Google 登入'
+    return
+  }
+  if (!condition.enabled || condition.evaluationState !== 'attention' || condition.viewedAt) return
+
+  watchError.value = ''
+  watchSuccess.value = ''
+  updatingWatchConditionId.value = condition.id
+
+  try {
+    const { data, error } = await supabase
+      .from('watch_conditions')
+      .update({
+        viewed_at: new Date().toISOString(),
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', condition.id)
+      .eq('user_id', currentUser.value.id)
+      .select(watchConditionSelect)
+      .single()
+
+    if (error) throw error
+
+    const savedCondition = parseWatchConditionRow(data)
+    watchConditions.value = watchConditions.value.map((item) =>
+      item.id === savedCondition.id ? savedCondition : item,
+    )
+    watchSuccess.value = '已標記為查看過'
+  } catch (error) {
+    watchError.value = error instanceof Error ? error.message : '狀態無法更新'
+  } finally {
+    updatingWatchConditionId.value = null
+  }
+}
+
+async function toggleWatchConditionEnabled(condition: WatchCondition): Promise<void> {
+  if (!supabase || !currentUser.value) {
+    watchError.value = '請先使用 Google 登入'
+    return
+  }
+
+  watchError.value = ''
+  watchSuccess.value = ''
+  updatingWatchConditionId.value = condition.id
+
+  try {
+    const { data, error } = await supabase
+      .from('watch_conditions')
+      .update({
+        enabled: !condition.enabled,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', condition.id)
+      .eq('user_id', currentUser.value.id)
+      .select(watchConditionSelect)
+      .single()
+
+    if (error) throw error
+
+    const savedCondition = parseWatchConditionRow(data)
+    watchConditions.value = watchConditions.value.map((item) =>
+      item.id === savedCondition.id ? savedCondition : item,
+    )
+    watchSuccess.value = savedCondition.enabled ? '條件已重新啟用' : '條件已停用'
+  } catch (error) {
+    watchError.value = error instanceof Error ? error.message : '狀態無法更新'
+  } finally {
+    updatingWatchConditionId.value = null
   }
 }
 
@@ -677,10 +1075,17 @@ async function ensureCloudPortfolio(): Promise<string> {
     throw new Error('請先使用 Google 登入')
   }
   if (portfolioId.value) return portfolioId.value
+  if (!initialPortfolio.value) {
+    throw new Error('請先設定起始資產')
+  }
 
   const { data, error } = await supabase
     .from('portfolios')
-    .insert({ user_id: currentUser.value.id, state: emptyPortfolio() })
+    .insert({
+      user_id: currentUser.value.id,
+      state: initialPortfolio.value,
+      initial_state: initialPortfolio.value,
+    })
     .select('id')
     .single()
 
@@ -692,13 +1097,13 @@ async function ensureCloudPortfolio(): Promise<string> {
 async function persistTrade(
   trade: Trade,
   nextPortfolio: PortfolioState,
+  occurredAt: string,
 ): Promise<TransactionRecord> {
   if (!supabase || !currentUser.value) {
     throw new Error('請先使用 Google 登入')
   }
 
   const currentPortfolioId = await ensureCloudPortfolio()
-  const occurredAt = new Date().toISOString()
   const { data, error } = await supabase.rpc('save_trade', {
     p_portfolio_id: currentPortfolioId,
     p_side: trade.side,
@@ -712,7 +1117,7 @@ async function persistTrade(
   })
 
   if (error) throw error
-  if (!data?.id || !data?.occurred_at) {
+  if (!data?.id || !data?.occurred_at || !data?.created_at) {
     throw new Error('Supabase 未回傳交易紀錄')
   }
 
@@ -720,24 +1125,90 @@ async function persistTrade(
     ...trade,
     id: data.id,
     occurredAt: data.occurred_at,
+    createdAt: data.created_at,
   }
 }
 
 function toggleTradeForm(): void {
+  if (!initialPortfolio.value && currentUser.value) {
+    tradeError.value = '請先設定起始資產，才能開始建立交易紀錄'
+    return
+  }
   showTradeForm.value = !showTradeForm.value
+  editingTransactionId.value = null
   tradeError.value = ''
   tradeSuccess.value = ''
 }
 
-function resetTradeForm(): void {
-  tradeForm.side = 'buy'
-  tradeForm.market = 'TW'
-  tradeForm.symbol = ''
-  tradeForm.quantity = ''
-  tradeForm.price = ''
+function sortTransactions(records: TransactionRecord[]): TransactionRecord[] {
+  return [...records].sort((left, right) =>
+    right.occurredAt.localeCompare(left.occurredAt) ||
+    right.createdAt.localeCompare(left.createdAt) ||
+    right.id.localeCompare(left.id),
+  )
 }
 
-async function submitTrade(): Promise<void> {
+function cancelTransactionEdit(): void {
+  showTradeForm.value = false
+  editingTransactionId.value = null
+  tradeError.value = ''
+}
+
+function startTransactionEdit(transaction: TransactionRecord): void {
+  tradeError.value = ''
+  tradeSuccess.value = ''
+  editingTransactionId.value = transaction.id
+  showTradeForm.value = true
+}
+
+async function saveInitialPortfolio(state: PortfolioState): Promise<void> {
+  tradeError.value = ''
+  tradeSuccess.value = ''
+
+  if (!supabase || !currentUser.value) {
+    tradeError.value = '請先使用 Google 登入，才能設定起始資產'
+    return
+  }
+
+  settingInitialPortfolio.value = true
+  try {
+    const parsedInitialPortfolio = parsePortfolioState(state)
+    const nextPortfolio = replayTrades(parsedInitialPortfolio, transactions.value)
+
+    if (portfolioId.value) {
+      const { error } = await supabase.rpc('set_initial_portfolio', {
+        p_portfolio_id: portfolioId.value,
+        p_initial_state: parsedInitialPortfolio,
+        p_state: nextPortfolio,
+      })
+      if (error) throw error
+    } else {
+      const { data, error } = await supabase
+        .from('portfolios')
+        .insert({
+          user_id: currentUser.value.id,
+          state: nextPortfolio,
+          initial_state: parsedInitialPortfolio,
+        })
+        .select('id')
+        .single()
+      if (error) throw error
+      portfolioId.value = data.id
+    }
+
+    initialPortfolio.value = parsedInitialPortfolio
+    portfolio.value = nextPortfolio
+    isPreviewPortfolio.value = false
+    await loadMarketPrices(nextPortfolio)
+    tradeSuccess.value = '起始資產已設定，可以開始編輯交易紀錄'
+  } catch (error) {
+    tradeError.value = error instanceof Error ? error.message : '起始資產無法保存，請檢查資料'
+  } finally {
+    settingInitialPortfolio.value = false
+  }
+}
+
+async function submitTrade(draft: TradeDraft): Promise<void> {
   tradeError.value = ''
   tradeSuccess.value = ''
 
@@ -750,21 +1221,17 @@ async function submitTrade(): Promise<void> {
     return
   }
 
-  const trade: Trade = {
-    side: tradeForm.side,
-    market: tradeForm.market,
-    symbol: tradeForm.symbol.trim().toUpperCase(),
-    quantity: Number(tradeForm.quantity),
-    price: Number(tradeForm.price),
-    currency: formCurrency.value,
-  }
-
   savingTrade.value = true
 
   try {
-    const nextPortfolio = applyTrade(portfolio.value, trade)
+    if (!initialPortfolio.value) throw new Error('請先設定起始資產')
+    const trade = tradeFromDraft(draft)
+    const nextPortfolio = replayTrades(initialPortfolio.value, [
+      ...transactions.value,
+      { ...trade, id: 'pending-trade', occurredAt: draft.occurredAt, createdAt: new Date().toISOString() },
+    ])
     const priceKey = holdingKey(trade.market, trade.symbol)
-    const savedTransaction = await persistTrade(trade, nextPortfolio)
+    const savedTransaction = await persistTrade(trade, nextPortfolio, draft.occurredAt)
 
     marketPrices.value = {
       ...marketPrices.value,
@@ -772,19 +1239,97 @@ async function submitTrade(): Promise<void> {
     }
     isPreviewPortfolio.value = false
     portfolio.value = nextPortfolio
-    transactions.value = [savedTransaction, ...transactions.value]
+    transactions.value = sortTransactions([...transactions.value, savedTransaction])
     void (async () => {
       await loadMarketPrices(nextPortfolio)
       await loadTodayConclusion()
       await loadNewsSummary()
     })()
     tradeSuccess.value = `${trade.side === 'buy' ? '買入' : '賣出'} ${trade.symbol} 已記錄`
-    resetTradeForm()
     showTradeForm.value = false
   } catch (error) {
     tradeError.value = error instanceof Error ? error.message : '交易無法保存，請檢查輸入內容'
   } finally {
     savingTrade.value = false
+  }
+}
+
+async function updateTransaction(draft: TradeDraft): Promise<void> {
+  if (!supabase || !currentUser.value || !portfolioId.value || !initialPortfolio.value || !editingTransaction.value) {
+    tradeError.value = '請先使用 Google 登入並設定起始資產'
+    return
+  }
+
+  tradeError.value = ''
+  tradeSuccess.value = ''
+  savingTrade.value = true
+
+  try {
+    const trade = tradeFromDraft(draft)
+    const nextTransactions = transactions.value.map((transaction) =>
+      transaction.id === editingTransaction.value?.id
+        ? { ...trade, id: transaction.id, occurredAt: draft.occurredAt }
+        : transaction,
+    )
+    const nextPortfolio = replayTrades(initialPortfolio.value, nextTransactions)
+    const { data, error } = await supabase.rpc('replace_trade', {
+      p_portfolio_id: portfolioId.value,
+      p_trade_id: editingTransaction.value.id,
+      p_side: trade.side,
+      p_market: trade.market,
+      p_symbol: trade.symbol,
+      p_quantity: trade.quantity,
+      p_price: trade.price,
+      p_currency: trade.currency,
+      p_occurred_at: draft.occurredAt,
+      p_state: nextPortfolio,
+    })
+    if (error) throw error
+    if (!data?.occurred_at) throw new Error('Supabase 未回傳更新後的交易紀錄')
+
+    portfolio.value = nextPortfolio
+    transactions.value = sortTransactions(nextTransactions)
+    marketPrices.value = { ...marketPrices.value, [holdingKey(trade.market, trade.symbol)]: trade.price }
+    cancelTransactionEdit()
+    tradeSuccess.value = '交易紀錄已更新，投資組合已重新計算'
+    void loadMarketPrices(nextPortfolio)
+  } catch (error) {
+    tradeError.value = error instanceof Error ? error.message : '交易紀錄無法更新'
+  } finally {
+    savingTrade.value = false
+  }
+}
+
+async function deleteTransaction(transaction: TransactionRecord): Promise<void> {
+  if (!supabase || !currentUser.value || !portfolioId.value || !initialPortfolio.value) {
+    tradeError.value = '請先使用 Google 登入並設定起始資產'
+    return
+  }
+  if (!window.confirm(`確定要永久刪除 ${transaction.symbol} 的這筆交易嗎？刪除後無法復原。`)) return
+
+  tradeError.value = ''
+  tradeSuccess.value = ''
+  deletingTransactionId.value = transaction.id
+
+  try {
+    const nextTransactions = transactions.value.filter((item) => item.id !== transaction.id)
+    const nextPortfolio = replayTrades(initialPortfolio.value, nextTransactions)
+    const { error } = await supabase.rpc('delete_trade', {
+      p_portfolio_id: portfolioId.value,
+      p_trade_id: transaction.id,
+      p_state: nextPortfolio,
+    })
+    if (error) throw error
+
+    portfolio.value = nextPortfolio
+    transactions.value = nextTransactions
+    if (editingTransactionId.value === transaction.id) cancelTransactionEdit()
+    tradeSuccess.value = '交易紀錄已刪除，投資組合已重新計算'
+    void loadMarketPrices(nextPortfolio)
+  } catch (error) {
+    tradeError.value = error instanceof Error ? error.message : '交易紀錄無法刪除'
+  } finally {
+    deletingTransactionId.value = null
   }
 }
 
@@ -876,6 +1421,7 @@ onUnmounted(() => {
         <a class="nav-link" href="#news">新聞整理</a>
         <a class="nav-link" href="#portfolio">我的投資</a>
         <a class="nav-link" href="#goals">生活目標</a>
+        <a class="nav-link" href="#attention">需要留意</a>
         <a class="nav-link" href="#notes">投資筆記</a>
       </nav>
 
@@ -1060,23 +1606,35 @@ onUnmounted(() => {
                   <h2 id="goal-title">生活目標</h2>
                 </div>
               </div>
-              <span class="tag">台幣</span>
+              <div class="portfolio-actions">
+                <button v-if="currentUser" class="portfolio-button" type="button" @click="toggleGoalForm">
+                  {{ showGoalForm ? '收起表單' : '新增目標' }}
+                </button>
+                <span class="tag">{{ currentUser ? goalCountLabel : '示範資料' }}</span>
+              </div>
             </div>
 
-            <div class="goal-main">
-              <p class="goal-name">六年後的自住房準備金</p>
-              <p class="goal-date">預計 2032.06.30</p>
-              <div class="goal-head">
-                <span>目前累積進度</span>
-                <strong class="goal-percent">34.6%</strong>
-              </div>
-              <div class="progress" role="progressbar" aria-label="自住房準備金進度 34.6%" aria-valuemin="0" aria-valuemax="100" aria-valuenow="34.6"><span></span></div>
-              <div class="goal-values">
-                <div><span>累積投入</span><strong>NT$ 1,730,000</strong></div>
-                <div><span>目標金額</span><strong>NT$ 5,000,000</strong></div>
-              </div>
-            </div>
-            <p class="goal-note">距離目標尚有 NT$ 3,270,000。這裡只記下目前走到哪裡，不估算達成機率。</p>
+            <p v-if="goalLoading" class="data-status" role="status">正在讀取你的生活目標…</p>
+            <template v-else>
+              <GoalForm
+                v-if="currentUser && showGoalForm"
+                :goal="editingGoal"
+                :saving="goalSaving"
+                :error="goalError"
+                @save="saveGoal"
+                @cancel="cancelGoalForm"
+              />
+              <p v-if="goalError && !showGoalForm" class="form-message form-message-error" role="alert">{{ goalError }}</p>
+              <p v-if="goalSuccess" class="form-message form-message-success" role="status">{{ goalSuccess }}</p>
+              <GoalList
+                :goals="goals"
+                :deleting-id="deletingGoalId"
+                :editable="Boolean(currentUser)"
+                @edit="startGoalEdit"
+                @delete="deleteGoal"
+              />
+            </template>
+            <p class="footnote">生活目標以台幣記錄；這裡只記下目前走到哪裡，不估算達成機率。</p>
           </section>
         </div>
 
@@ -1097,50 +1655,31 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <form v-if="showTradeForm" class="trade-form" @submit.prevent="submitTrade">
-            <div class="trade-field">
-              <label for="trade-side">交易類型</label>
-              <select id="trade-side" v-model="tradeForm.side">
-                <option value="buy">買入</option>
-                <option value="sell">賣出</option>
-              </select>
-            </div>
-            <div class="trade-field">
-              <label for="trade-market">市場</label>
-              <select id="trade-market" v-model="tradeForm.market">
-                <option value="TW">台股</option>
-                <option value="US">美股</option>
-              </select>
-            </div>
-            <div class="trade-field">
-              <label for="trade-symbol">股票／ETF 代號</label>
-              <input id="trade-symbol" v-model="tradeForm.symbol" type="text" placeholder="例如 2330 或 VOO" autocomplete="off" required>
-            </div>
-            <div class="trade-field">
-              <label for="trade-quantity">股數</label>
-              <input id="trade-quantity" v-model="tradeForm.quantity" type="number" min="0.0001" step="0.0001" placeholder="例如 10" required>
-            </div>
-            <div class="trade-field">
-              <label for="trade-price">成交價格（{{ formCurrency }}）</label>
-              <input id="trade-price" v-model="tradeForm.price" type="number" min="0.01" step="0.01" placeholder="例如 100" required>
-            </div>
-            <p v-if="tradeError" class="form-message form-message-error" role="alert">{{ tradeError }}</p>
-            <button class="portfolio-button trade-submit" type="submit" :disabled="savingTrade || authLoading || dataLoading">
-              {{ savingTrade ? '保存中…' : '保存交易' }}
-            </button>
-          </form>
+          <InitialPortfolioForm
+            v-if="currentUser && !initialPortfolio"
+            :saving="settingInitialPortfolio"
+            :error="tradeError"
+            @save="saveInitialPortfolio"
+          />
+          <TradeForm
+            v-else-if="showTradeForm"
+            :transaction="editingTransaction"
+            :saving="savingTrade || authLoading || dataLoading"
+            :error="tradeError"
+            @save="editingTransaction ? updateTransaction($event) : submitTrade($event)"
+            @cancel="cancelTransactionEdit"
+          />
+          <p v-else-if="tradeError" class="form-message form-message-error" role="alert">{{ tradeError }}</p>
           <p v-if="tradeSuccess" class="form-message form-message-success" role="status">{{ tradeSuccess }}</p>
 
-          <div v-if="transactions.length > 0" class="transaction-list">
-            <div v-for="transaction in transactions" :key="transaction.id" class="transaction-row">
-              <div class="transaction-copy">
-                <strong>{{ transaction.side === 'buy' ? '買入' : '賣出' }} · {{ transaction.symbol }}</strong>
-                <span>{{ transaction.market === 'TW' ? '台股' : '美股' }} · {{ formatQuantity(transaction.quantity) }} 股 · {{ formatMoney(transaction.price, transaction.currency) }}</span>
-              </div>
-              <time :datetime="transaction.occurredAt">{{ formatTransactionDate(transaction.occurredAt) }}</time>
-            </div>
-          </div>
-          <p v-else class="transaction-empty-copy">{{ isPreviewPortfolio ? '目前顯示示範資料；登入後新增交易即可開始建立自己的紀錄。' : '目前還沒有交易紀錄，之後新增的買入或賣出會顯示在這裡。' }}</p>
+          <TransactionList
+            :transactions="transactions"
+            :deleting-id="deletingTransactionId"
+            :editable="Boolean(currentUser && initialPortfolio)"
+            @edit="startTransactionEdit"
+            @delete="deleteTransaction"
+          />
+          <p v-if="transactions.length === 0" class="transaction-empty-copy">{{ isPreviewPortfolio ? '目前顯示示範資料；登入後新增交易即可開始建立自己的紀錄。' : '目前還沒有交易紀錄，之後新增的買入或賣出會顯示在這裡。' }}</p>
           <p class="footnote">{{ currentUser && !isPreviewPortfolio ? '交易資料已保存到你的雲端帳戶。' : '沒有交易也沒關係，有交易時再記錄即可。' }}</p>
         </section>
 
@@ -1204,7 +1743,7 @@ onUnmounted(() => {
         </section>
 
         <div class="lower-grid">
-          <section class="module" aria-labelledby="attention-title">
+          <section id="attention" class="module" aria-labelledby="attention-title" :aria-busy="watchLoading">
             <div class="module-head">
               <div class="module-title">
                 <span class="number" aria-hidden="true">04</span>
@@ -1213,28 +1752,36 @@ onUnmounted(() => {
                   <h2 id="attention-title">需要留意</h2>
                 </div>
               </div>
-              <span class="tag">2 筆</span>
+              <div class="portfolio-actions">
+                <button v-if="currentUser" class="portfolio-button" type="button" @click="toggleWatchForm">
+                  {{ showWatchForm ? '收起表單' : '新增條件' }}
+                </button>
+                <span class="tag">{{ currentUser ? watchCountLabel : '示範資料' }}</span>
+              </div>
             </div>
 
-            <div class="list">
-              <div class="attention-row">
-                <span class="attention-dot" aria-hidden="true"></span>
-                <div class="attention-copy">
-                  <strong>持有中 · 台積電 2330</strong>
-                  <p>收盤價 NT$ 982，低於設定的留意價格 NT$ 1,000。</p>
-                </div>
-                <span class="attention-date attention-date-warm">08.17</span>
-              </div>
-              <div class="attention-row">
-                <span class="attention-dot attention-dot-good" aria-hidden="true"></span>
-                <div class="attention-copy">
-                  <strong>資料狀態 · 美股市場</strong>
-                  <p>最後成功更新 2026.08.15，週末休市，不列為資料過期。</p>
-                </div>
-                <span class="attention-date">正常</span>
-              </div>
-            </div>
-            <p class="footnote">這裡記錄條件與資料狀態，不替你做風險判斷。</p>
+            <p v-if="watchLoading" class="data-status" role="status">正在讀取你的需要留意條件…</p>
+            <template v-else>
+              <WatchConditionForm
+                v-if="currentUser && showWatchForm"
+                :saving="watchSaving"
+                :error="watchError"
+                @save="saveWatchCondition"
+                @cancel="cancelWatchForm"
+              />
+              <p v-if="watchError && !showWatchForm" class="form-message form-message-error" role="alert">{{ watchError }}</p>
+              <p v-if="watchSuccess" class="form-message form-message-success" role="status">{{ watchSuccess }}</p>
+              <WatchConditionList
+                :conditions="watchConditions"
+                :prices="marketPrices"
+                :quote-updated-at="quoteUpdatedAt"
+                :editable="Boolean(currentUser)"
+                :updating-id="updatingWatchConditionId"
+                @mark-viewed="markWatchConditionViewed"
+                @toggle-enabled="toggleWatchConditionEnabled"
+              />
+            </template>
+            <p class="footnote">這裡記錄你設定的條件；條件判定只使用每日收盤價，不替你做風險判斷。</p>
           </section>
 
           <section class="module" aria-labelledby="market-title">
@@ -1995,6 +2542,53 @@ onUnmounted(() => {
       border-top: 1px solid var(--line-light);
     }
 
+    .initial-portfolio-form {
+      display: grid;
+      gap: 12px;
+      margin-top: 21px;
+      padding-top: 19px;
+      border-top: 1px solid var(--line-light);
+    }
+
+    .initial-portfolio-form > p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 11px;
+    }
+
+    .initial-cash-fields,
+    .initial-holding-row {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    .initial-holdings-head,
+    .transaction-actions,
+    .trade-form-actions {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+    }
+
+    .initial-holdings-head { justify-content: space-between; margin-top: 4px; }
+
+    .initial-holding-row {
+      grid-template-columns: 0.8fr 1fr 1fr 1fr auto;
+      align-items: center;
+    }
+
+    .initial-holding-row input,
+    .initial-holding-row select {
+      min-width: 0;
+      border: 1px solid var(--line);
+      border-radius: 3px;
+      padding: 7px 8px;
+      color: var(--ink);
+      background: var(--paper);
+      font: inherit;
+    }
+
     .trade-field {
       display: grid;
       gap: 5px;
@@ -2073,6 +2667,36 @@ onUnmounted(() => {
 
     .transaction-row time {
       flex: 0 0 auto;
+    }
+
+    .transaction-actions {
+      justify-content: flex-end;
+      flex-wrap: wrap;
+    }
+
+    .transaction-edit-button,
+    .transaction-delete-button {
+      border: 0;
+      padding: 4px 0;
+      cursor: pointer;
+      font: inherit;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+
+    .transaction-edit-button { color: var(--ink); background: transparent; }
+    .transaction-delete-button { color: var(--terracotta); background: transparent; }
+    .transaction-danger-zone { color: var(--terracotta); font-size: 9px; }
+
+    .transaction-edit-button:focus-visible,
+    .transaction-delete-button:focus-visible {
+      outline: 2px solid var(--terracotta);
+      outline-offset: 3px;
+    }
+
+    .transaction-delete-button:disabled {
+      cursor: not-allowed;
+      opacity: 0.55;
     }
 
     .journal-module {
@@ -2263,7 +2887,6 @@ onUnmounted(() => {
       border-top: 1px solid var(--line-light);
     }
 
-    .attention-row,
     .market-row {
       display: grid;
       align-items: start;
@@ -2272,42 +2895,11 @@ onUnmounted(() => {
       border-bottom: 1px solid var(--line-light);
     }
 
-    .attention-row {
-      grid-template-columns: 8px minmax(0, 1fr) auto;
-    }
-
-    .attention-dot {
-      width: 8px;
-      height: 8px;
-      margin-top: 5px;
-      border-radius: 50%;
-      background: var(--sun);
-    }
-
-    .attention-dot-good { background: var(--leaf); }
-
-    .attention-copy strong,
     .market-name strong {
       display: block;
       font-size: 11px;
       font-weight: 650;
     }
-
-    .attention-copy p {
-      margin: 4px 0 0;
-      color: var(--muted);
-      font-size: 10px;
-      line-height: 1.6;
-    }
-
-    .attention-date {
-      color: var(--quiet);
-      font-family: var(--mono);
-      font-size: 9px;
-      white-space: nowrap;
-    }
-
-    .attention-date-warm { color: var(--terracotta); }
 
     .market-row {
       grid-template-columns: minmax(0, 1fr) auto;
@@ -2407,6 +2999,8 @@ onUnmounted(() => {
       .summary-meta { margin-left: 0; }
       .summary-lead { font-size: 18px; }
       .trade-form { grid-template-columns: 1fr; }
+      .initial-holding-row { grid-template-columns: 1fr 1fr; }
+      .initial-holding-row .transaction-delete-button { grid-column: 1 / -1; justify-self: start; }
       .journal-form { grid-template-columns: 1fr; }
       .journal-submit,
       .journal-cancel-button { grid-column: auto; }
@@ -2432,8 +3026,6 @@ onUnmounted(() => {
         flex-direction: column;
         gap: 13px;
       }
-      .attention-row { grid-template-columns: 8px minmax(0, 1fr); }
-      .attention-date { grid-column: 2; }
       .journal-entry-head { align-items: flex-start; flex-direction: column; gap: 3px; }
     }
 

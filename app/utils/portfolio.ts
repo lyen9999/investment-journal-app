@@ -24,6 +24,21 @@ export interface Trade {
   currency: Currency
 }
 
+export interface TransactionRecord extends Trade {
+  id: string
+  occurredAt: string
+  createdAt: string
+}
+
+export interface TradeDraft {
+  side: TradeSide
+  market: Market
+  symbol: string
+  quantity: number
+  price: number
+  occurredAt: string
+}
+
 export interface PortfolioSummaryOptions {
   displayCurrency: Currency
   prices: Record<string, number>
@@ -184,6 +199,30 @@ export function applyTrade(
     next.holdings.splice(holdingIndex, 1)
   }
   return next
+}
+
+export function tradeFromDraft(draft: TradeDraft): Trade {
+  return {
+    side: draft.side,
+    market: draft.market,
+    symbol: draft.symbol.trim().toUpperCase(),
+    quantity: draft.quantity,
+    price: draft.price,
+    currency: draft.market === 'TW' ? 'TWD' : 'USD',
+  }
+}
+
+export function replayTrades(
+  initialPortfolio: PortfolioState,
+  transactions: TransactionRecord[],
+): PortfolioState {
+  return [...transactions]
+    .sort((left, right) =>
+      left.occurredAt.localeCompare(right.occurredAt) ||
+      left.createdAt.localeCompare(right.createdAt) ||
+      left.id.localeCompare(right.id),
+    )
+    .reduce<PortfolioState>((state, transaction) => applyTrade(state, transaction), initialPortfolio)
 }
 
 export function calculateUnrealizedPnl(

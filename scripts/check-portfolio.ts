@@ -4,7 +4,19 @@ import {
   calculatePortfolioSummary,
   calculateUnrealizedPnl,
   emptyPortfolio,
+  replayTrades,
+  type TransactionRecord,
 } from '../app/utils/portfolio.ts'
+import {
+  calculateGoalProgress,
+  calculateGoalRemaining,
+  normalizeGoalDraft,
+} from '../app/utils/goals.ts'
+import {
+  evaluateWatchCondition,
+  normalizeWatchConditionDraft,
+  type WatchConditionState,
+} from '../app/utils/watch-conditions.ts'
 
 let portfolio = emptyPortfolio({ TWD: 10_000 })
 
@@ -124,5 +136,140 @@ assert.throws(
     ),
   /缺少 TW:2330 最新價格/,
 )
+
+const initialPortfolio = emptyPortfolio({ TWD: 10_000 })
+const replayedTransactions: TransactionRecord[] = [
+  {
+    id: 'sell-second', side: 'sell', market: 'TW', symbol: '2330', quantity: 5, price: 120, currency: 'TWD', occurredAt: '2026-08-20T02:00:00.000Z', createdAt: '2026-08-20T02:00:00.000Z',
+  },
+  {
+    id: 'buy-first', side: 'buy', market: 'TW', symbol: '2330', quantity: 10, price: 100, currency: 'TWD', occurredAt: '2026-08-19T02:00:00.000Z', createdAt: '2026-08-19T02:00:00.000Z',
+  },
+]
+const replayedPortfolio = replayTrades(initialPortfolio, replayedTransactions)
+assert.equal(replayedPortfolio.cash.TWD, 9_600)
+assert.equal(replayedPortfolio.holdings[0]?.quantity, 5)
+
+assert.throws(
+  () => replayTrades(initialPortfolio, replayedTransactions.filter((trade) => trade.id !== 'buy-first')),
+  /找不到要賣出的持股/,
+)
+
+const goal = normalizeGoalDraft({
+  name: '  自住房準備金  ',
+  targetAmount: 5_000_000,
+  currentAmount: 1_730_000,
+  targetDate: '2032-06-30',
+})
+assert.equal(goal.name, '自住房準備金')
+assert.ok(Math.abs(calculateGoalProgress(goal) - 0.346) < 1e-12)
+assert.equal(calculateGoalRemaining(goal), 3_270_000)
+assert.equal(
+  calculateGoalProgress({ ...goal, currentAmount: 6_000_000 }),
+  1,
+)
+assert.throws(
+  () => normalizeGoalDraft({ ...goal, targetDate: '2032-02-30' }),
+  /有效的目標日期/,
+)
+
+const watchDraft = normalizeWatchConditionDraft({
+  market: 'TW',
+  symbol: ' 2330 ',
+  targetType: 'holding',
+  conditionType: 'price_below',
+  threshold: 1_000,
+})
+assert.equal(watchDraft.symbol, '2330')
+
+let watchState: WatchConditionState = {
+  ...watchDraft,
+  enabled: true,
+  evaluationState: 'normal',
+  lifecycleState: 'active',
+  lastValue: null,
+  lastDataDate: null,
+  triggeredAt: null,
+  endedAt: null,
+  viewedAt: null,
+}
+
+let watchEvaluation = evaluateWatchCondition(watchState, {
+  value: 1_005,
+  dataDate: '2026-08-20',
+  evaluatedAt: '2026-08-20T08:00:00.000Z',
+})
+assert.equal(watchEvaluation.event, 'none')
+watchState = watchEvaluation.next
+
+watchEvaluation = evaluateWatchCondition(watchState, {
+  value: 995,
+  dataDate: '2026-08-21',
+  evaluatedAt: '2026-08-21T08:00:00.000Z',
+})
+assert.equal(watchEvaluation.event, 'triggered')
+assert.equal(watchEvaluation.next.evaluationState, 'attention')
+assert.equal(watchEvaluation.next.viewedAt, null)
+watchState = { ...watchEvaluation.next, viewedAt: '2026-08-21T09:00:00.000Z' }
+
+watchEvaluation = evaluateWatchCondition(watchState, {
+  value: 980,
+  dataDate: '2026-08-22',
+  evaluatedAt: '2026-08-22T08:00:00.000Z',
+})
+assert.equal(watchEvaluation.event, 'none')
+assert.equal(watchEvaluation.next.viewedAt, '2026-08-21T09:00:00.000Z')
+watchState = watchEvaluation.next
+
+watchEvaluation = evaluateWatchCondition(watchState, {
+  value: 1_010,
+  dataDate: '2026-08-23',
+  evaluatedAt: '2026-08-23T08:00:00.000Z',
+})
+assert.equal(watchEvaluation.event, 'ended')
+assert.equal(watchEvaluation.next.lifecycleState, 'ended')
+watchState = watchEvaluation.next
+
+watchEvaluation = evaluateWatchCondition(watchState, {
+  value: 990,
+  dataDate: '2026-08-24',
+  evaluatedAt: '2026-08-24T08:00:00.000Z',
+})
+assert.equal(watchEvaluation.event, 'triggered')
+assert.equal(watchEvaluation.next.viewedAt, null)
+
+const duplicateEvaluation = evaluateWatchCondition(watchEvaluation.next, {
+  value: 970,
+  dataDate: '2026-08-24',
+  evaluatedAt: '2026-08-24T09:00:00.000Z',
+})
+assert.equal(duplicateEvaluation.event, 'none')
+assert.equal(duplicateEvaluation.next.lastValue, 990)
+
+const aboveEvaluation = evaluateWatchCondition(
+  {
+    ...normalizeWatchConditionDraft({
+      market: 'US',
+      symbol: 'VOO',
+      targetType: 'watching',
+      conditionType: 'price_above',
+      threshold: 500,
+    }),
+    enabled: true,
+    evaluationState: 'normal',
+    lifecycleState: 'active',
+    lastValue: 499,
+    lastDataDate: '2026-08-20',
+    triggeredAt: null,
+    endedAt: null,
+    viewedAt: null,
+  },
+  {
+    value: 501,
+    dataDate: '2026-08-21',
+    evaluatedAt: '2026-08-21T08:00:00.000Z',
+  },
+)
+assert.equal(aboveEvaluation.event, 'triggered')
 
 console.log('portfolio check passed')
