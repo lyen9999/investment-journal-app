@@ -19,7 +19,11 @@ import {
 } from './utils/portfolio'
 import { useInvestmentSupabase } from './utils/supabase'
 import { normalizeGoalDraft, parseGoalRow } from './utils/goals'
-import { normalizeWatchConditionDraft, parseWatchConditionRow } from './utils/watch-conditions'
+import {
+  normalizeWatchConditionDraft,
+  parseWatchConditionRow,
+  toWatchConditionInsertFields,
+} from './utils/watch-conditions'
 import type {
   Currency,
   Market,
@@ -871,14 +875,11 @@ async function saveWatchCondition(draft: WatchConditionDraft): Promise<void> {
   watchSaving.value = true
 
   try {
-    const { data, error } = await supabase
-      .from('watch_conditions')
-      .insert({
-        ...normalized,
-        user_id: currentUser.value.id,
-      })
-      .select(watchConditionSelect)
-      .single()
+      const { data, error } = await supabase
+        .from('watch_conditions')
+        .insert(toWatchConditionInsertFields(normalized, currentUser.value.id))
+        .select(watchConditionSelect)
+        .single()
 
     if (error) throw error
 

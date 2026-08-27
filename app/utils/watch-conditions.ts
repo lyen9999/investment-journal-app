@@ -86,6 +86,20 @@ export function normalizeWatchConditionDraft(
   }
 }
 
+export function toWatchConditionInsertFields(
+  draft: WatchConditionDraft,
+  userId: string,
+) {
+  return {
+    user_id: userId,
+    market: draft.market,
+    symbol: draft.symbol,
+    target_type: draft.targetType,
+    condition_type: draft.conditionType,
+    threshold: draft.threshold,
+  }
+}
+
 export function parseWatchConditionRow(value: unknown): WatchCondition {
   if (!isRecord(value)) throw new Error('雲端需要留意資料格式無效')
 

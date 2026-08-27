@@ -15,6 +15,7 @@ import {
 import {
   evaluateWatchCondition,
   normalizeWatchConditionDraft,
+  toWatchConditionInsertFields,
   type WatchConditionState,
 } from '../app/utils/watch-conditions.ts'
 
@@ -181,6 +182,14 @@ const watchDraft = normalizeWatchConditionDraft({
   threshold: 1_000,
 })
 assert.equal(watchDraft.symbol, '2330')
+assert.deepEqual(toWatchConditionInsertFields(watchDraft, 'user-1'), {
+  user_id: 'user-1',
+  market: 'TW',
+  symbol: '2330',
+  target_type: 'holding',
+  condition_type: 'price_below',
+  threshold: 1_000,
+})
 
 let watchState: WatchConditionState = {
   ...watchDraft,
