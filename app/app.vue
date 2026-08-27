@@ -22,6 +22,7 @@ import { useInvestmentSupabase } from './utils/supabase'
 import { normalizeGoalDraft, parseGoalRow } from './utils/goals'
 import { parseAssetSnapshotRow } from './utils/asset-snapshots'
 import {
+  evaluateWatchCondition,
   normalizeWatchConditionDraft,
   parseWatchConditionRow,
   toWatchConditionInsertFields,
@@ -420,6 +421,68 @@ function pricesForPortfolio(state: PortfolioState): Record<string, number> {
   return prices
 }
 
+async function evaluateWatchConditions(
+  prices: Record<string, number>,
+  dataDates: Record<string, string>,
+  evaluatedAt: string,
+): Promise<void> {
+  if (!supabase || !currentUser.value || watchConditions.value.length === 0) return
+
+  const triggeredSymbols: string[] = []
+  watchError.value = ''
+
+  try {
+    for (const condition of watchConditions.value) {
+      if (!condition.enabled) continue
+
+      const key = holdingKey(condition.market, condition.symbol)
+      const value = prices[key]
+      const dataDate = dataDates[key]
+      if (value === undefined || dataDate === undefined) continue
+
+      const evaluation = evaluateWatchCondition(condition, {
+        value,
+        dataDate,
+        evaluatedAt,
+      })
+      if (evaluation.next === condition) continue
+
+      const { data, error } = await supabase
+        .from('watch_conditions')
+        .update({
+          evaluation_state: evaluation.next.evaluationState,
+          lifecycle_state: evaluation.next.lifecycleState,
+          last_value: evaluation.next.lastValue,
+          last_data_date: evaluation.next.lastDataDate,
+          triggered_at: evaluation.next.triggeredAt,
+          ended_at: evaluation.next.endedAt,
+          viewed_at: evaluation.next.viewedAt,
+          updated_at: evaluatedAt,
+        })
+        .eq('id', condition.id)
+        .eq('user_id', currentUser.value.id)
+        .select(watchConditionSelect)
+        .single()
+
+      if (error) throw error
+
+      const savedCondition = parseWatchConditionRow(data)
+      watchConditions.value = watchConditions.value.map((item) =>
+        item.id === savedCondition.id ? savedCondition : item,
+      )
+      if (evaluation.event === 'triggered') triggeredSymbols.push(savedCondition.symbol)
+    }
+
+    if (triggeredSymbols.length > 0) {
+      watchSuccess.value = triggeredSymbols.length === 1
+        ? `${triggeredSymbols[0]} 的價格條件已觸發，請查看「需要留意」。`
+        : `${triggeredSymbols.length} 個價格條件已觸發，請查看「需要留意」。`
+    }
+  } catch (error) {
+    watchError.value = error instanceof Error ? error.message : '需要留意的條件無法更新'
+  }
+}
+
 function resetPreviewState(): void {
   portfolioId.value = null
   isPreviewPortfolio.value = true
@@ -509,6 +572,7 @@ async function loadMarketPrices(state: PortfolioState): Promise<void> {
     const symbols = symbolKeys.join(',')
     const data = await $fetch<{
       prices: Record<string, number>
+      dataDates: Record<string, string>
       failed: string[]
       fetchedAt: string
     }>('/api/quotes', { query: { symbols } })
@@ -525,6 +589,7 @@ async function loadMarketPrices(state: PortfolioState): Promise<void> {
     if (data.failed.length > 0) {
       quoteError.value = '部分標的的最新價格暫時無法更新，畫面先使用最後可用價格。'
     }
+    await evaluateWatchConditions(data.prices, data.dataDates, data.fetchedAt)
   } catch {
     marketPrices.value = {
       ...pricesForPortfolio(state),

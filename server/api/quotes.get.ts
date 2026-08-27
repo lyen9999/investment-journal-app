@@ -2,8 +2,24 @@ import { createError, getQuery } from 'h3'
 
 interface TwelveDataQuote {
   close?: string
+  datetime?: string
   status?: string
   message?: string
+}
+
+function parseDataDate(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+
+  const date = value.slice(0, 10)
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null
+
+  const [year, month, day] = date.split('-').map(Number)
+  const parsed = new Date(Date.UTC(year, month - 1, day))
+  return parsed.getUTCFullYear() === year &&
+    parsed.getUTCMonth() === month - 1 &&
+    parsed.getUTCDate() === day
+    ? date
+    : null
 }
 
 function parseSymbols(value: unknown): Array<{ market: 'TW' | 'US'; symbol: string }> {
@@ -61,7 +77,7 @@ export default defineEventHandler(async (event) => {
         return { key, price: null }
       }
 
-      return { key, price }
+      return { key, price, dataDate: parseDataDate(quote.datetime) }
     } catch {
       return { key, price: null }
     }
@@ -72,6 +88,11 @@ export default defineEventHandler(async (event) => {
       results
         .filter((result): result is { key: string; price: number } => result.price !== null)
         .map((result) => [result.key, result.price]),
+    ),
+    dataDates: Object.fromEntries(
+      results
+        .filter((result): result is { key: string; price: number; dataDate: string } => result.price !== null && result.dataDate !== null)
+        .map((result) => [result.key, result.dataDate]),
     ),
     failed: results.filter((result) => result.price === null).map((result) => result.key),
     fetchedAt: new Date().toISOString(),
