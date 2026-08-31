@@ -1,26 +1,5 @@
 import { createError, getQuery } from 'h3'
-
-interface TwelveDataQuote {
-  close?: string
-  datetime?: string
-  status?: string
-  message?: string
-}
-
-function parseDataDate(value: unknown): string | null {
-  if (typeof value !== 'string') return null
-
-  const date = value.slice(0, 10)
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null
-
-  const [year, month, day] = date.split('-').map(Number)
-  const parsed = new Date(Date.UTC(year, month - 1, day))
-  return parsed.getUTCFullYear() === year &&
-    parsed.getUTCMonth() === month - 1 &&
-    parsed.getUTCDate() === day
-    ? date
-    : null
-}
+import { fetchMarketQuotes } from '../utils/quotes'
 
 function parseSymbols(value: unknown): Array<{ market: 'TW' | 'US'; symbol: string }> {
   if (typeof value !== 'string') return []
@@ -43,12 +22,6 @@ function parseSymbols(value: unknown): Array<{ market: 'TW' | 'US'; symbol: stri
 
 export default defineEventHandler(async (event) => {
   const config = useRuntimeConfig(event)
-  if (!config.twelveDataApiKey) {
-    throw createError({
-      statusCode: 503,
-      statusMessage: '尚未設定行情資料 API 金鑰',
-    })
-  }
 
   const symbols = parseSymbols(getQuery(event).symbols)
   if (symbols.length === 0) {
@@ -58,30 +31,12 @@ export default defineEventHandler(async (event) => {
     })
   }
 
-  const results = await Promise.all(symbols.map(async ({ market, symbol }) => {
-    const key = `${market}:${symbol}`
-
-    try {
-      const params = new URLSearchParams({
-        apikey: config.twelveDataApiKey,
-        symbol,
-      })
-      if (market === 'TW') params.set('exchange', 'TWSE')
-
-      const quote = await $fetch<TwelveDataQuote>(
-        `https://api.twelvedata.com/quote?${params.toString()}`,
-      )
-      const price = Number(quote.close)
-
-      if (quote.status === 'error' || !Number.isFinite(price) || price <= 0) {
-        return { key, price: null }
-      }
-
-      return { key, price, dataDate: parseDataDate(quote.datetime) }
-    } catch {
-      return { key, price: null }
-    }
-  }))
+  const results = await fetchMarketQuotes(symbols, {
+    fugleApiKey: config.fugleApiKey,
+    finmindToken: config.finmindToken,
+    alphaVantageApiKey: config.alphaVantageApiKey,
+    fredApiKey: config.fredApiKey,
+  })
 
   return {
     prices: Object.fromEntries(
@@ -91,8 +46,13 @@ export default defineEventHandler(async (event) => {
     ),
     dataDates: Object.fromEntries(
       results
-        .filter((result): result is { key: string; price: number; dataDate: string } => result.price !== null && result.dataDate !== null)
+        .filter((result): result is { key: string; price: number; dataDate: string; source?: string } => result.price !== null && result.dataDate !== null)
         .map((result) => [result.key, result.dataDate]),
+    ),
+    sources: Object.fromEntries(
+      results
+        .filter((result): result is { key: string; price: number; dataDate: string | null; source: string } => result.price !== null && Boolean(result.source))
+        .map((result) => [result.key, result.source]),
     ),
     failed: results.filter((result) => result.price === null).map((result) => result.key),
     fetchedAt: new Date().toISOString(),

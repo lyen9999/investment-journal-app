@@ -19,6 +19,14 @@ import {
   type WatchConditionState,
 } from '../app/utils/watch-conditions.ts'
 import { parseAssetSnapshotRow } from '../app/utils/asset-snapshots.ts'
+import { selectQuoteSources } from '../app/utils/market-sources.ts'
+import { parseDataDate, parsePrice } from '../server/utils/quotes.ts'
+
+assert.equal(parseDataDate('2026/08/27'), '2026-08-27')
+assert.equal(parseDataDate('1150827'), '2026-08-27')
+assert.equal(parsePrice('1,234.50'), 1234.5)
+assert.equal(parsePrice('--'), null)
+assert.deepEqual(selectQuoteSources({ 'TW:2330': 'Fugle', 'US:VIXCLS': 'FRED' }, ['TW:2330']), { 'TW:2330': 'Fugle' })
 
 let portfolio = emptyPortfolio({ TWD: 10_000 })
 
@@ -116,6 +124,7 @@ const summary = calculatePortfolioSummary(
 assert.equal(summary.stockValue, 7_800)
 assert.equal(summary.cashValue, 3_500)
 assert.equal(summary.totalValue, 11_300)
+assert.equal(summary.totalUnrealizedPnl, 800)
 assert.equal(summary.holdings[1]?.marketValue, 220)
 assert.equal(summary.holdings[1]?.displayMarketValue, 6_600)
 assert.equal(summary.holdings[1]?.unrealizedPnl, 20)
@@ -161,15 +170,19 @@ assert.deepEqual(parseAssetSnapshotRow({
   id: 'snapshot-1',
   snapshot_date: '2026-08-27',
   total_value: '10000.5',
+  total_unrealized_pnl: '350.25',
   stock_value: '8000.5',
   cash_value: '2000',
+  source: 'Fugle 行情＋投資組合計算',
   created_at: '2026-08-27T01:00:00.000Z',
 }), {
   id: 'snapshot-1',
   snapshotDate: '2026-08-27',
   totalValue: 10000.5,
+  unrealizedPnl: 350.25,
   stockValue: 8000.5,
   cashValue: 2000,
+  source: 'Fugle 行情＋投資組合計算',
   createdAt: '2026-08-27T01:00:00.000Z',
 })
 

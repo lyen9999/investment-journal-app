@@ -21,6 +21,7 @@ import {
 import { useInvestmentSupabase } from './utils/supabase'
 import { normalizeGoalDraft, parseGoalRow } from './utils/goals'
 import { parseAssetSnapshotRow } from './utils/asset-snapshots'
+import { selectQuoteSources } from './utils/market-sources'
 import {
   evaluateWatchCondition,
   normalizeWatchConditionDraft,
@@ -198,6 +199,7 @@ const dataLoading = shallowRef(false)
 const quoteLoading = shallowRef(false)
 const quoteError = shallowRef('')
 const quoteUpdatedAt = shallowRef('')
+const quoteSources = shallowRef<Record<string, string>>({})
 const savingTrade = shallowRef(false)
 const settingInitialPortfolio = shallowRef(false)
 const isPreviewPortfolio = shallowRef(true)
@@ -255,6 +257,11 @@ const portfolioSummary = computed(() =>
     usdToTwd: 31.6,
   }),
 )
+
+const quoteSourceLabel = computed(() => {
+  const sources = [...new Set(Object.values(quoteSources.value))]
+  return sources.length > 0 ? sources.join('、') : '多來源行情'
+})
 
 const transactionCountLabel = computed(() =>
   transactions.value.length > 0 ? `${transactions.value.length} 筆` : '尚未建立',
@@ -495,6 +502,7 @@ function resetPreviewState(): void {
   quoteLoading.value = false
   quoteError.value = ''
   quoteUpdatedAt.value = ''
+  quoteSources.value = {}
   journalEntries.value = []
   journalError.value = ''
   journalSuccess.value = ''
@@ -555,11 +563,13 @@ function newsQueryForPortfolio(state: PortfolioState): string {
 async function loadMarketPrices(state: PortfolioState): Promise<void> {
   quoteError.value = ''
   quoteUpdatedAt.value = ''
+  quoteSources.value = {}
 
   const symbolKeys = [...new Set([
     ...state.holdings.map((holding) => holdingKey(holding.market, holding.symbol)),
     ...watchConditions.value.map((condition) => holdingKey(condition.market, condition.symbol)),
   ])].slice(0, 20)
+  const holdingKeys = state.holdings.map((holding) => holdingKey(holding.market, holding.symbol))
 
   if (symbolKeys.length === 0) {
     marketPrices.value = pricesForPortfolio(state)
@@ -573,6 +583,7 @@ async function loadMarketPrices(state: PortfolioState): Promise<void> {
     const data = await $fetch<{
       prices: Record<string, number>
       dataDates: Record<string, string>
+      sources: Record<string, string>
       failed: string[]
       fetchedAt: string
     }>('/api/quotes', { query: { symbols } })
@@ -585,6 +596,7 @@ async function loadMarketPrices(state: PortfolioState): Promise<void> {
       ...fallbackPrices,
       ...data.prices,
     }
+    quoteSources.value = selectQuoteSources(data.sources, holdingKeys)
     quoteUpdatedAt.value = data.fetchedAt
     if (data.failed.length > 0) {
       quoteError.value = '部分標的的最新價格暫時無法更新，畫面先使用最後可用價格。'
@@ -747,7 +759,7 @@ async function loadAssetSnapshots(userId: string): Promise<void> {
   try {
     const { data, error } = await supabase
       .from('daily_asset_snapshots')
-      .select('id, snapshot_date, total_value, stock_value, cash_value, created_at')
+      .select('id, snapshot_date, total_value, total_unrealized_pnl, stock_value, cash_value, source, created_at')
       .eq('user_id', userId)
       .order('snapshot_date', { ascending: false })
       .limit(30)
@@ -776,8 +788,10 @@ async function captureDailyAssetSnapshot(): Promise<void> {
       user_id: currentUser.value.id,
       snapshot_date: todayInTaipei(),
       total_value: round(summary.totalValue),
+      total_unrealized_pnl: round(summary.totalUnrealizedPnl),
       stock_value: round(summary.stockValue),
       cash_value: round(summary.cashValue),
+      source: `${quoteSourceLabel.value}＋投資組合計算`,
     })
 
   if (error && error.code !== '23505') throw error
@@ -1729,7 +1743,7 @@ onUnmounted(() => {
             </template>
             <p v-if="quoteLoading" class="data-status" role="status">正在更新最新價格…</p>
             <p v-else-if="quoteError" class="data-warning" role="status">{{ quoteError }}</p>
-            <p v-else-if="quoteUpdatedAt" class="footnote">行情更新於 {{ formatTransactionDate(quoteUpdatedAt) }}；收市後顯示最近一次可用價格。</p>
+            <p v-else-if="quoteUpdatedAt" class="footnote">行情更新於 {{ formatTransactionDate(quoteUpdatedAt) }}；來源：{{ quoteSourceLabel }}；收市後顯示最近一次可用價格。</p>
           </section>
 
           <section id="goals" class="module goal" aria-labelledby="goal-title">

@@ -3,7 +3,10 @@ export default defineNuxtConfig({
   compatibilityDate: '2025-07-15',
   devtools: { enabled: true },
   runtimeConfig: {
-    twelveDataApiKey: '',
+    fugleApiKey: '',
+    finmindToken: '',
+    alphaVantageApiKey: '',
+    fredApiKey: '',
     newsApiKey: '',
     geminiApiKey: '',
     geminiModel: 'gemini-2.5-flash',

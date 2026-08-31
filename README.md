@@ -20,6 +20,15 @@ yarn install
 bun install
 ```
 
+## 行情來源
+
+行情由 server 端依序嘗試，不把金鑰送到瀏覽器：
+
+- 台股：Fugle → FinMind → Yahoo Finance（yfinance）→ 臺灣證交所 OpenAPI
+- 美股：Yahoo Finance（yfinance）→ Alpha Vantage → FRED
+
+Yahoo Finance 不需要金鑰；Fugle、Alpha Vantage、FRED 使用 `.env` 中的 API 金鑰，FinMind token 可選。FRED 是經濟／指數序列，不能替代任意個股或 ETF 報價，目前只支援 `SP500`、`NASDAQCOM`、`DJIA`、`VIXCLS` 這些序列代號。
+
 ## Development Server
 
 Start the development server on `http://localhost:3000`:

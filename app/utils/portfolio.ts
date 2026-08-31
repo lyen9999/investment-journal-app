@@ -60,6 +60,7 @@ export interface PortfolioSummary {
   stockValue: number
   cashValue: number
   totalValue: number
+  totalUnrealizedPnl: number
   stockAllocation: number | null
   cashAllocation: number | null
 }
@@ -281,6 +282,15 @@ export function calculatePortfolioSummary(
       options.usdToTwd,
     )
   const totalValue = stockValue + cashValue
+  const totalUnrealizedPnl = holdings.reduce(
+    (total, holding) => total + convertAmount(
+      holding.unrealizedPnl,
+      holding.currency,
+      options.displayCurrency,
+      options.usdToTwd,
+    ),
+    0,
+  )
 
   return {
     displayCurrency: options.displayCurrency,
@@ -291,6 +301,7 @@ export function calculatePortfolioSummary(
     stockValue,
     cashValue,
     totalValue,
+    totalUnrealizedPnl,
     stockAllocation: totalValue > 0 ? stockValue / totalValue : null,
     cashAllocation: totalValue > 0 ? cashValue / totalValue : null,
   }

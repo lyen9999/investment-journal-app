@@ -121,3 +121,37 @@ I worked on an AI-assisted development iteration for a Nuxt investment journal.
 - 已提交個人投資日誌第一版；今天又加入生活目標的表單、進度顯示、編輯／刪除與 Supabase 權限設定。
 - 新增留意條件的輸入正規化與價格狀態轉換邏輯，並補上自動斷言；目前尚未接到前端與雲端讀寫流程。
 - `npm run check:portfolio`、`npm run build` 均通過；未提交增量與實際登入、資料庫流程仍待驗證。
+
+## 2026-08-27
+### 原始紀錄（自動整理）
+- 完成：新增並提交 Phase 2 交易／規劃、留意條件欄位修正、每日資產快照，以及依行情資料評估留意條件的功能；另有未提交的多來源行情抽取、行情來源標示、快照明細展開與欄位補強。
+- 原因：原因未記錄。
+- 結果／證據：`npm run check:portfolio` 通過，涵蓋日期／價格解析、投資組合未實現損益、資產快照與留意條件狀態轉換；`npm run build` 通過，包含 `AssetSnapshotChart`、`WatchConditionForm`、`WatchConditionList`。多來源 API、Supabase schema 實際套用、登入與瀏覽器流程仍待驗證。
+- 下一步／未解決：手動驗證多來源行情 fallback、每日快照同日不重複、留意條件觸發／解除／查看，以及 Supabase 實際資料流程；審查並決定是否提交目前工作樹變更。
+- AI 協作：本日對話只有日誌回報與語態設定，沒有 app 功能的需求拆解、提示、取捨或修改紀錄；不把 repo 變更或自動檢查結果推論成使用者的 coding 能力。
+
+### 每日摘要（AI 生成）
+- 今天完成交易／規劃、每日資產快照與行情留意條件的幾筆提交，並把留意條件串到行情資料評估。
+- 尚未提交的調整加入多來源行情 fallback、來源標示、快照未實現損益與可展開明細；目前仍屬進行中。
+- `npm run check:portfolio`、`npm run build` 均通過；外部行情、Supabase 與瀏覽器流程待驗證。
+
+## 每週總結｜2026-08-24～2026-08-30
+- 交付成果：8/25 提交個人投資日誌第一版；8/27 再提交 Phase 2、留意條件修正、每日資產快照與行情評估。工作樹另有多來源行情 fallback、行情來源標示、快照明細與欄位補強，仍進行中／未提交。
+- 已證明的能力：可保守確認的是文件／溝通／交付：本週有多筆可追溯 commit，且使用者持續維持明確的證據、隱私與不誇大規則。程式碼存在與測試通過不等於使用者已證明相應 coding 能力；需求拆解、提示設計、取捨與審查細節仍不足。
+- 問題與解法：行情處理改為 server-side 多來源依序 fallback，並補上日期／價格解析與來源標示；留意條件可依每日資料轉換狀態，資產快照補上損益與明細檢視。這些是程式層面的處理，外部服務行為尚未實測。
+- AI 協作證據：AI 協助檢查 repo、整理變更、執行既有檢查與更新日誌；`npm run check:portfolio` 於 8/27、8/30 通過，`npm run build` 於 8/27 通過。沒有功能開發提示、使用者修改或 review 決策的對話證據。
+- 未驗證／下一步：補做行情 provider 成功／失敗路徑、Supabase schema 實際套用、登入後快照與留意條件流程、瀏覽器操作，再由使用者審查未提交 diff。
+
+### LinkedIn draft（English, AI-assisted development, not published）
+
+**AI-assisted development: Making market data more resilient in a personal investment journal**
+
+**Problem:** A personal journal that relies on one quote provider can show missing or stale data when that provider fails. The available project record documents the implementation scope, but not the original product rationale.
+
+**My breakdown and AI collaboration:** I split the implementation into a server-side quote fallback chain, bounded date and price parsing, source tracking, daily asset snapshots, and a watch-condition state machine. AI assisted with implementation review and verification; the available conversation does not document the user’s specific feature prompts or review decisions.
+
+**Review and verification:** The code keeps provider keys server-side, records the source used, avoids duplicate daily snapshots, and tests condition transitions and invalid data. `npm run check:portfolio` and `npm run build` passed. Live provider behavior, Supabase execution, and browser flows remain unverified.
+
+**Result:** The production build includes the snapshot chart and watch-condition UI, while the quote endpoint can report source and failed symbols for the client to handle.
+
+**Reflection:** AI-assisted coding is only useful here when the implementation is checked against explicit invariants and real runtime behavior. The next step is to complete live integration testing and record the user’s review choices before claiming the feature is production-ready.

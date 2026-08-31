@@ -392,11 +392,19 @@ create table if not exists public.daily_asset_snapshots (
   user_id uuid not null references auth.users(id) on delete cascade,
   snapshot_date date not null,
   total_value numeric(20, 2) not null check (total_value >= 0),
+  total_unrealized_pnl numeric(20, 2),
   stock_value numeric(20, 2) not null check (stock_value >= 0),
   cash_value numeric(20, 2) not null check (cash_value >= 0),
+  source text,
   created_at timestamptz not null default now(),
   unique (user_id, snapshot_date)
 );
+
+alter table public.daily_asset_snapshots
+  add column if not exists total_unrealized_pnl numeric(20, 2);
+
+alter table public.daily_asset_snapshots
+  add column if not exists source text;
 
 alter table public.daily_asset_snapshots enable row level security;
 
