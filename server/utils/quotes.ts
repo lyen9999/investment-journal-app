@@ -19,6 +19,12 @@ export interface MarketQuoteResult {
   source?: string
 }
 
+export function hasCompleteQuoteData(
+  result: MarketQuoteResult,
+): result is MarketQuoteResult & { price: number; dataDate: string; source: string } {
+  return result.price !== null && result.dataDate !== null && Boolean(result.source)
+}
+
 interface Quote {
   price: number
   dataDate: string | null
@@ -337,6 +343,7 @@ export async function fetchMarketQuotes(
 
   return Promise.all(requests.map(async ({ market, symbol }) => {
     const key = `${market}:${symbol}`
+    let incompleteQuote: Quote | null = null
     const providers = market === 'TW'
       ? ['fugle', 'finmind', 'yahoo', 'twse'] as const
       : ['yahoo', 'alphaVantage', 'fred'] as const
@@ -354,9 +361,14 @@ export async function fetchMarketQuotes(
                 ? await fetchAlphaVantage(symbol, config.alphaVantageApiKey)
                 : await fetchFred(symbol, config.fredApiKey)
 
-      if (quote) return { key, ...quote }
+      if (quote) {
+        if (quote.dataDate !== null) return { key, ...quote }
+        incompleteQuote ??= quote
+      }
     }
 
-    return { key, price: null, dataDate: null }
+    return incompleteQuote
+      ? { key, ...incompleteQuote }
+      : { key, price: null, dataDate: null }
   }))
 }

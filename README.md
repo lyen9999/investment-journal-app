@@ -29,6 +29,8 @@ bun install
 
 Yahoo Finance 不需要金鑰；Fugle、Alpha Vantage、FRED 使用 `.env` 中的 API 金鑰，FinMind token 可選。FRED 是經濟／指數序列，不能替代任意個股或 ETF 報價，目前只支援 `SP500`、`NASDAQCOM`、`DJIA`、`VIXCLS` 這些序列代號。
 
+行情 API 目前依 client IP 每 60 秒最多接受 30 次請求；這是單一 server process 的 MVP 保護，正式多機部署前應改用共享儲存的限流機制。
+
 ## Development Server
 
 Start the development server on `http://localhost:3000`:

@@ -155,3 +155,16 @@ I worked on an AI-assisted development iteration for a Nuxt investment journal.
 **Result:** The production build includes the snapshot chart and watch-condition UI, while the quote endpoint can report source and failed symbols for the client to handle.
 
 **Reflection:** AI-assisted coding is only useful here when the implementation is checked against explicit invariants and real runtime behavior. The next step is to complete live integration testing and record the user’s review choices before claiming the feature is production-ready.
+
+## 2026-08-31
+### 原始紀錄（自動整理）
+- 完成：提交 `8a6b042 feat: add resilient market data and snapshot details`；工作樹另加入分頁路由、共用 UI 元件、頁面轉場／滾動效果、可調整模組順序，以及行情 API 的 process-local rate limit。
+- 原因：原因未記錄。
+- 結果／證據：`npm run check:portfolio` 與 `npm run build` 均通過；檢查涵蓋行情完整性與 rate limit，build 包含分頁路由、快照與留意條件元件。多來源行情的實際成功／失敗行為、Supabase、登入與瀏覽器流程仍待驗證；rate limit 目前只適用單一 server process。工作樹仍有未提交變更。
+- 下一步／未解決：補做各行情 provider 的 live fallback、分頁／模組排序／轉場的瀏覽器驗證、Supabase 資料流程與 API 錯誤路徑；正式多機部署前重新評估共享限流儲存。
+- AI 協作：本日對話沒有 app 功能的需求拆解、提示、取捨或修改紀錄；AI 只依 repo、commit、diff 與驗證輸出整理，不把結果推論成使用者的 coding 能力。
+
+### 每日摘要（AI 生成）
+- 提交行情與資產快照調整，並新增分頁路由、共用 UI、轉場效果、模組順序調整與行情 API 限流。
+- `npm run check:portfolio`、`npm run build` 均通過；行情完整性、rate limit 和元件已納入檢查或 production build。
+- 外部行情、Supabase、登入與瀏覽器流程仍待驗證；目前工作樹還有未提交變更，限流也只適合單機 MVP。

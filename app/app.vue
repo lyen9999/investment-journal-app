@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, reactive, shallowRef } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, shallowRef, watch } from 'vue'
 import type { User } from '@supabase/supabase-js'
 import GoalForm from './components/goals/GoalForm.vue'
 import GoalList from './components/goals/GoalList.vue'
@@ -10,6 +10,9 @@ import TradeForm from './components/transactions/TradeForm.vue'
 import TransactionList from './components/transactions/TransactionList.vue'
 import WatchConditionForm from './components/watch-conditions/WatchConditionForm.vue'
 import WatchConditionList from './components/watch-conditions/WatchConditionList.vue'
+import UiBadge from './components/ui/Badge.vue'
+import UiButton from './components/ui/Button.vue'
+import UiCard from './components/ui/Card.vue'
 import {
   calculatePortfolioSummary,
   emptyPortfolio,
@@ -248,6 +251,221 @@ const snapshotError = shallowRef('')
 const journalForm = reactive({
   entryDate: '',
   content: '',
+})
+
+type ModuleKey = 'summary' | 'news' | 'portfolio' | 'goals' | 'snapshots' | 'transactions' | 'notes' | 'attention' | 'market'
+type RouteSection = 'today' | ModuleKey
+
+const route = useRoute()
+const routeSection = computed<RouteSection>(() => {
+  const section = route.path.split('/').filter(Boolean)[0]
+  const validSections: RouteSection[] = ['news', 'portfolio', 'goals', 'snapshots', 'transactions', 'notes', 'attention', 'market']
+  return validSections.includes(section as ModuleKey) ? section as ModuleKey : 'today'
+})
+
+const routePageMeta = computed(() => {
+  const pages: Record<RouteSection, { kicker: string; title: string; description: string }> = {
+    today: { kicker: '今日一覽', title: '把今天的投資資料放在一起看。', description: '先看整體狀態，再決定今天要不要多做一件事。' },
+    news: { kicker: '新聞整理', title: '只留下和你有關的消息。', description: '把外面的聲音整理成可以慢慢讀的背景。' },
+    portfolio: { kicker: '我的投資', title: '看見現在站在哪裡。', description: '用目前的持股與現金，對照自己的配置。' },
+    goals: { kicker: '生活目標', title: '投資最後還是要回到生活。', description: '記下正在靠近的方向，不急著替未來下結論。' },
+    snapshots: { kicker: '資產快照', title: '留下每一天的資產位置。', description: '用簡單的時間線，看見變化而不是追逐變化。' },
+    transactions: { kicker: '交易紀錄', title: '把做過的決定留在這裡。', description: '完整記錄買進、賣出與當時的想法。' },
+    notes: { kicker: '投資筆記', title: '留一頁給還沒想完的事。', description: '沒有交易也可以寫，觀察本身就是一種累積。' },
+    attention: { kicker: '需要留意', title: '把要觀察的條件寫清楚。', description: '提醒自己回來看，不讓短期雜訊替你做決定。' },
+    market: { kicker: '市場背景', title: '先讀天氣，再看手上的傘。', description: '用幾個主要指標，補上今天市場的背景。' },
+  }
+  return pages[routeSection.value]
+})
+
+const pageKicker = computed(() => routeSection.value === 'today'
+  ? todayLabel.value
+  : `投資日誌 / ${routePageMeta.value.kicker}`)
+
+const defaultModuleOrder: ModuleKey[] = [
+  'summary',
+  'news',
+  'portfolio',
+  'goals',
+  'snapshots',
+  'transactions',
+  'notes',
+  'attention',
+  'market',
+]
+const moduleOrder = shallowRef<ModuleKey[]>([...defaultModuleOrder])
+const isLayoutEditing = shallowRef(false)
+const draggedModule = shallowRef<ModuleKey | null>(null)
+const dropTargetModule = shallowRef<ModuleKey | null>(null)
+const layoutStorageKey = 'investment-journal-module-order'
+let scrollTriggerCleanup: (() => void) | null = null
+let scrollTriggerRefresh: (() => void) | null = null
+let parallaxPanel: HTMLElement | null = null
+
+function moduleOrderIndex(key: ModuleKey): number {
+  const index = moduleOrder.value.indexOf(key)
+  return index === -1 ? defaultModuleOrder.indexOf(key) : index
+}
+
+function loadModuleOrder(): void {
+  try {
+    const stored = JSON.parse(window.localStorage.getItem(layoutStorageKey) ?? 'null')
+    if (Array.isArray(stored) && stored.length === defaultModuleOrder.length && new Set(stored).size === defaultModuleOrder.length && defaultModuleOrder.every((key) => stored.includes(key))) {
+      moduleOrder.value = stored as ModuleKey[]
+    }
+  } catch {
+    // Ignore malformed local layout data and use the default order.
+  }
+}
+
+function persistModuleOrder(): void {
+  window.localStorage.setItem(layoutStorageKey, JSON.stringify(moduleOrder.value))
+}
+
+function toggleLayoutEditing(): void {
+  isLayoutEditing.value = !isLayoutEditing.value
+  if (!isLayoutEditing.value) {
+    draggedModule.value = null
+    dropTargetModule.value = null
+    resetDashboardPointer()
+  }
+}
+
+function resetModuleOrder(): void {
+  moduleOrder.value = [...defaultModuleOrder]
+  persistModuleOrder()
+  void nextTick().then(() => scrollTriggerRefresh?.())
+}
+
+function handleModuleDragStart(key: ModuleKey, event: DragEvent): void {
+  if (!isLayoutEditing.value) return
+  draggedModule.value = key
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', key)
+  }
+}
+
+function handleModuleDragOver(key: ModuleKey, event: DragEvent): void {
+  if (!isLayoutEditing.value || !draggedModule.value || draggedModule.value === key) return
+  event.preventDefault()
+  dropTargetModule.value = key
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+}
+
+function handleModuleDrop(key: ModuleKey, event: DragEvent): void {
+  event.preventDefault()
+  const source = draggedModule.value
+  if (!isLayoutEditing.value || !source || source === key) return
+
+  const nextOrder = [...moduleOrder.value]
+  const sourceIndex = nextOrder.indexOf(source)
+  const targetIndex = nextOrder.indexOf(key)
+  const [moved] = nextOrder.splice(sourceIndex, 1)
+  if (moved) nextOrder.splice(targetIndex, 0, moved)
+  moduleOrder.value = nextOrder
+  persistModuleOrder()
+  draggedModule.value = null
+  dropTargetModule.value = null
+  void nextTick().then(() => scrollTriggerRefresh?.())
+}
+
+function moveModule(key: ModuleKey, offset: number): void {
+  const currentIndex = moduleOrder.value.indexOf(key)
+  const targetIndex = Math.max(0, Math.min(moduleOrder.value.length - 1, currentIndex + offset))
+  if (currentIndex === targetIndex) return
+
+  const nextOrder = [...moduleOrder.value]
+  const [moved] = nextOrder.splice(currentIndex, 1)
+  if (moved) nextOrder.splice(targetIndex, 0, moved)
+  moduleOrder.value = nextOrder
+  persistModuleOrder()
+  void nextTick().then(() => scrollTriggerRefresh?.())
+}
+
+function handleModuleKeydown(key: ModuleKey, event: KeyboardEvent): void {
+  if (!isLayoutEditing.value || !['ArrowUp', 'ArrowDown'].includes(event.key)) return
+  event.preventDefault()
+  moveModule(key, event.key === 'ArrowUp' ? -1 : 1)
+}
+
+function handleModuleDragEnd(): void {
+  draggedModule.value = null
+  dropTargetModule.value = null
+}
+
+function handleDashboardPointer(event: MouseEvent): void {
+  const target = event.target
+  if (!(target instanceof Element)) return
+  const panel = target.closest<HTMLElement>('[data-module-key]')
+  if (!panel) return
+
+  if (parallaxPanel && parallaxPanel !== panel) {
+    parallaxPanel.style.removeProperty('--shadow-x')
+    parallaxPanel.style.removeProperty('--shadow-y')
+  }
+  parallaxPanel = panel
+  const bounds = panel.getBoundingClientRect()
+  const x = ((event.clientX - bounds.left) / bounds.width - 0.5) * 5
+  const y = ((event.clientY - bounds.top) / bounds.height - 0.5) * 5
+  panel.style.setProperty('--shadow-x', `${x.toFixed(2)}px`)
+  panel.style.setProperty('--shadow-y', `${y.toFixed(2)}px`)
+}
+
+function resetDashboardPointer(): void {
+  parallaxPanel?.style.removeProperty('--shadow-x')
+  parallaxPanel?.style.removeProperty('--shadow-y')
+  parallaxPanel = null
+}
+
+async function setupScrollTrigger(): Promise<void> {
+  scrollTriggerCleanup?.()
+  scrollTriggerCleanup = null
+  scrollTriggerRefresh = null
+  if (typeof window === 'undefined' || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+
+  const [{ gsap }, { ScrollTrigger }] = await Promise.all([
+    import('gsap'),
+    import('gsap/ScrollTrigger'),
+  ])
+
+  gsap.registerPlugin(ScrollTrigger)
+  const panels = Array.from(document.querySelectorAll<HTMLElement>('[data-scroll-panel]'))
+  if (panels.length === 0) return
+
+  const context = gsap.context(() => {
+    panels.forEach((panel) => {
+      gsap.fromTo(
+        panel,
+        { autoAlpha: 0.82, rotateX: 1.8, y: 24, transformOrigin: '50% 0%' },
+        {
+          autoAlpha: 1,
+          rotateX: 0,
+          y: 0,
+          ease: 'power3.out',
+          scrollTrigger: {
+            trigger: panel,
+            start: 'top 88%',
+            end: 'top 54%',
+            scrub: 0.65,
+            invalidateOnRefresh: true,
+          },
+        },
+      )
+    })
+  })
+
+  scrollTriggerRefresh = () => ScrollTrigger.refresh()
+  scrollTriggerCleanup = () => context.revert()
+}
+
+watch(() => route.fullPath, async () => {
+  isLayoutEditing.value = false
+  draggedModule.value = null
+  dropTargetModule.value = null
+  resetDashboardPointer()
+  await nextTick()
+  void setupScrollTrigger()
 })
 
 const portfolioSummary = computed(() =>
@@ -1511,6 +1729,9 @@ let authSubscription: { unsubscribe: () => void } | null = null
 
 onMounted(async () => {
   journalForm.entryDate = todayInTaipei()
+  loadModuleOrder()
+  await nextTick()
+  void setupScrollTrigger()
 
   if (!supabase) {
     authError.value = '缺少 Supabase 環境變數'
@@ -1547,6 +1768,9 @@ onMounted(async () => {
 
 onUnmounted(() => {
   authSubscription?.unsubscribe()
+  scrollTriggerCleanup?.()
+  scrollTriggerRefresh = null
+  resetDashboardPointer()
 })
 </script>
 
@@ -1556,8 +1780,8 @@ onUnmounted(() => {
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">意</div>
         <div>
-          <p class="brand-name">投資日誌</p>
-          <p class="brand-caption">每天留一點時間給自己</p>
+        <p class="brand-name">The Artisan Investor Journal</p>
+        <p class="brand-caption">投資日誌 · 每天留一點時間給自己</p>
         </div>
       </div>
 
@@ -1565,13 +1789,15 @@ onUnmounted(() => {
 
       <p class="nav-label">今天要看什麼</p>
       <nav class="nav">
-        <a class="nav-link nav-link-active" href="#today" aria-current="page">今日一覽</a>
-        <a class="nav-link" href="#news">新聞整理</a>
-        <a class="nav-link" href="#portfolio">我的投資</a>
-        <a class="nav-link" href="#snapshots">資產快照</a>
-        <a class="nav-link" href="#goals">生活目標</a>
-        <a class="nav-link" href="#attention">需要留意</a>
-        <a class="nav-link" href="#notes">投資筆記</a>
+        <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'today' }" to="/" :aria-current="routeSection === 'today' ? 'page' : undefined">今日一覽</NuxtLink>
+        <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'news' }" to="/news" :aria-current="routeSection === 'news' ? 'page' : undefined">新聞整理</NuxtLink>
+        <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'portfolio' }" to="/portfolio" :aria-current="routeSection === 'portfolio' ? 'page' : undefined">我的投資</NuxtLink>
+        <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'snapshots' }" to="/snapshots" :aria-current="routeSection === 'snapshots' ? 'page' : undefined">資產快照</NuxtLink>
+        <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'goals' }" to="/goals" :aria-current="routeSection === 'goals' ? 'page' : undefined">生活目標</NuxtLink>
+        <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'attention' }" to="/attention" :aria-current="routeSection === 'attention' ? 'page' : undefined">需要留意</NuxtLink>
+        <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'notes' }" to="/notes" :aria-current="routeSection === 'notes' ? 'page' : undefined">投資筆記</NuxtLink>
+        <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'transactions' }" to="/transactions" :aria-current="routeSection === 'transactions' ? 'page' : undefined">交易紀錄</NuxtLink>
+        <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'market' }" to="/market" :aria-current="routeSection === 'market' ? 'page' : undefined">市場背景</NuxtLink>
       </nav>
 
       <div class="sidebar-footer">
@@ -1583,12 +1809,23 @@ onUnmounted(() => {
     <main id="today" class="content">
       <header class="page-head">
         <div>
-          <p class="page-kicker">{{ todayLabel }}</p>
-          <h1>早安，今天先看一眼。</h1>
+          <p class="page-kicker">{{ pageKicker }}</p>
+          <h1>{{ routePageMeta.title }}</h1>
+          <p class="page-description">{{ routePageMeta.description }}</p>
         </div>
         <div class="head-meta">
-          <span>今日一覽</span>
-          <strong>最後更新 09:12 · 台北時間</strong>
+          <span>{{ routePageMeta.kicker }}</span>
+          <strong>{{ todayShortLabel }} · 台北時間</strong>
+          <UiButton
+            variant="outline"
+            size="sm"
+            class="layout-edit-button"
+            type="button"
+            :aria-pressed="isLayoutEditing"
+            @click="toggleLayoutEditing"
+          >
+            {{ isLayoutEditing ? '完成編排' : '編輯版面' }}
+          </UiButton>
         </div>
       </header>
 
@@ -1602,18 +1839,49 @@ onUnmounted(() => {
           <span v-if="currentUser && isPreviewPortfolio && !dataLoading" class="auth-preview-note">目前仍顯示示範資料，保存第一筆交易後會建立你的雲端投資組合。</span>
           <p v-if="authError" class="auth-error" role="alert">{{ authError }}</p>
         </div>
-        <button
+        <UiButton
+          variant="outline"
+          size="sm"
           class="portfolio-button auth-button"
           type="button"
           :disabled="authLoading || dataLoading"
           @click="currentUser ? signOut() : signInWithGoogle()"
         >
           {{ authLoading ? '確認中…' : currentUser ? '登出' : '使用 Google 登入' }}
-        </button>
+        </UiButton>
       </section>
 
-      <div class="dashboard">
-        <section class="module summary" aria-labelledby="summary-title">
+      <div v-if="isLayoutEditing" class="layout-editor-bar" role="status">
+        <span>拖曳模組，或聚焦後用 ↑／↓ 調整順序；版面會保存在這台裝置。</span>
+        <button type="button" @click="resetModuleOrder">恢復預設順序</button>
+      </div>
+
+      <Transition name="page-turn" mode="out-in">
+      <div
+        :key="routeSection"
+        class="dashboard"
+        :class="{ 'is-layout-editing': isLayoutEditing, 'has-dragging': Boolean(draggedModule), 'is-route-page': routeSection !== 'today' }"
+        @mousemove="handleDashboardPointer"
+        @mouseleave="resetDashboardPointer"
+      >
+        <UiCard
+          as="section"
+          v-if="routeSection === 'today'"
+          class="module summary"
+          data-module-key="summary"
+          data-scroll-panel
+          :class="{ 'module-dragging': draggedModule === 'summary', 'module-drop-target': dropTargetModule === 'summary' }"
+          :style="{ order: moduleOrderIndex('summary') }"
+          :draggable="isLayoutEditing"
+          :tabindex="isLayoutEditing ? 0 : -1"
+          :aria-grabbed="draggedModule === 'summary'"
+          aria-labelledby="summary-title"
+          @dragstart="handleModuleDragStart('summary', $event)"
+          @dragover="handleModuleDragOver('summary', $event)"
+          @drop="handleModuleDrop('summary', $event)"
+          @dragend="handleModuleDragEnd"
+          @keydown="handleModuleKeydown('summary', $event)"
+        >
           <div class="module-head">
             <div class="module-title">
               <span class="number" aria-hidden="true">01</span>
@@ -1622,7 +1890,7 @@ onUnmounted(() => {
                 <h2 id="summary-title">AI 今日中性結論</h2>
               </div>
             </div>
-            <span class="tag tag-warm">中性整理</span>
+            <UiBadge variant="warm">中性整理</UiBadge>
           </div>
           <p v-if="todayConclusionLoading" class="summary-lead">正在整理你的今日資料…</p>
           <p v-else class="summary-lead">{{ todayConclusion.conclusion }}</p>
@@ -1639,18 +1907,49 @@ onUnmounted(() => {
             <div class="meta-cell"><span>使用資料</span><strong>{{ quoteUpdatedAt ? `行情 ${formatTransactionDate(quoteUpdatedAt)}` : '目前投資組合資料' }}</strong></div>
             <div class="meta-cell"><span>摘要狀態</span><strong :class="{ good: !todayConclusionError && !todayConclusionLoading && Boolean(todayConclusion.generatedAt) }">{{ todayConclusionLoading ? '生成中' : todayConclusionError ? '待處理' : todayConclusion.generatedAt ? '資料完整' : '等待登入' }}</strong></div>
           </div>
-        </section>
+        </UiCard>
 
         <NewsDigest
+          v-if="routeSection === 'news'"
+          data-scroll-panel
+          data-module-key="news"
+          :class="{ 'module-dragging': draggedModule === 'news', 'module-drop-target': dropTargetModule === 'news' }"
+          :style="{ order: moduleOrderIndex('news') }"
+          :draggable="isLayoutEditing"
+          :tabindex="isLayoutEditing ? 0 : -1"
+          :aria-grabbed="draggedModule === 'news'"
           :articles="newsArticles"
           :summary="newsSummary"
           :loading="newsLoading"
           :error="newsError"
           :fetched-at="newsFetchedAt"
+          @dragstart="handleModuleDragStart('news', $event)"
+          @dragover="handleModuleDragOver('news', $event)"
+          @drop="handleModuleDrop('news', $event)"
+          @dragend="handleModuleDragEnd"
+          @keydown="handleModuleKeydown('news', $event)"
         />
 
         <div class="two-column">
-          <section id="portfolio" class="module" aria-labelledby="portfolio-title" :aria-busy="dataLoading">
+          <section
+            v-if="routeSection === 'today' || routeSection === 'portfolio'"
+            id="portfolio"
+            class="module portfolio-polaroid"
+            data-module-key="portfolio"
+            data-scroll-panel
+            :class="{ 'module-dragging': draggedModule === 'portfolio', 'module-drop-target': dropTargetModule === 'portfolio' }"
+            :style="{ order: moduleOrderIndex('portfolio') }"
+            :draggable="isLayoutEditing"
+            :tabindex="isLayoutEditing ? 0 : -1"
+            :aria-grabbed="draggedModule === 'portfolio'"
+            aria-labelledby="portfolio-title"
+            :aria-busy="dataLoading"
+            @dragstart="handleModuleDragStart('portfolio', $event)"
+            @dragover="handleModuleDragOver('portfolio', $event)"
+            @drop="handleModuleDrop('portfolio', $event)"
+            @dragend="handleModuleDragEnd"
+            @keydown="handleModuleKeydown('portfolio', $event)"
+          >
             <div class="module-head">
               <div class="module-title">
                 <span class="number" aria-hidden="true">02</span>
@@ -1660,7 +1959,7 @@ onUnmounted(() => {
                 </div>
               </div>
               <div class="portfolio-actions">
-                <a class="portfolio-button" href="#transactions">交易紀錄</a>
+                <NuxtLink class="portfolio-button" to="/transactions">交易紀錄</NuxtLink>
                 <span class="tag">{{ dataLoading ? '同步中…' : isPreviewPortfolio ? '示範資料' : '雲端資料' }}</span>
               </div>
             </div>
@@ -1746,7 +2045,24 @@ onUnmounted(() => {
             <p v-else-if="quoteUpdatedAt" class="footnote">行情更新於 {{ formatTransactionDate(quoteUpdatedAt) }}；來源：{{ quoteSourceLabel }}；收市後顯示最近一次可用價格。</p>
           </section>
 
-          <section id="goals" class="module goal" aria-labelledby="goal-title">
+          <section
+            v-if="routeSection === 'goals'"
+            id="goals"
+            class="module goal"
+            data-module-key="goals"
+            data-scroll-panel
+            :class="{ 'module-dragging': draggedModule === 'goals', 'module-drop-target': dropTargetModule === 'goals' }"
+            :style="{ order: moduleOrderIndex('goals') }"
+            :draggable="isLayoutEditing"
+            :tabindex="isLayoutEditing ? 0 : -1"
+            :aria-grabbed="draggedModule === 'goals'"
+            aria-labelledby="goal-title"
+            @dragstart="handleModuleDragStart('goals', $event)"
+            @dragover="handleModuleDragOver('goals', $event)"
+            @drop="handleModuleDrop('goals', $event)"
+            @dragend="handleModuleDragEnd"
+            @keydown="handleModuleKeydown('goals', $event)"
+          >
             <div class="module-head">
               <div class="module-title">
                 <span class="number" aria-hidden="true">03</span>
@@ -1787,7 +2103,25 @@ onUnmounted(() => {
           </section>
         </div>
 
-        <section id="snapshots" class="module snapshot-module" aria-labelledby="snapshots-title" :aria-busy="snapshotLoading">
+        <section
+          v-if="routeSection === 'snapshots'"
+          id="snapshots"
+          class="module snapshot-module"
+          data-module-key="snapshots"
+          data-scroll-panel
+          :class="{ 'module-dragging': draggedModule === 'snapshots', 'module-drop-target': dropTargetModule === 'snapshots' }"
+          :style="{ order: moduleOrderIndex('snapshots') }"
+          :draggable="isLayoutEditing"
+          :tabindex="isLayoutEditing ? 0 : -1"
+          :aria-grabbed="draggedModule === 'snapshots'"
+          aria-labelledby="snapshots-title"
+          :aria-busy="snapshotLoading"
+          @dragstart="handleModuleDragStart('snapshots', $event)"
+          @dragover="handleModuleDragOver('snapshots', $event)"
+          @drop="handleModuleDrop('snapshots', $event)"
+          @dragend="handleModuleDragEnd"
+          @keydown="handleModuleKeydown('snapshots', $event)"
+        >
           <div class="module-head">
             <div class="module-title">
               <span class="number" aria-hidden="true">06</span>
@@ -1804,7 +2138,24 @@ onUnmounted(() => {
           <p class="footnote">登入並完成行情更新後，每天只保存一次當下的總資產、股票市值與現金。</p>
         </section>
 
-        <section id="transactions" class="module transaction-empty" aria-labelledby="transactions-title">
+        <section
+          v-if="routeSection === 'transactions'"
+          id="transactions"
+          class="module transaction-empty"
+          data-module-key="transactions"
+          data-scroll-panel
+          :class="{ 'module-dragging': draggedModule === 'transactions', 'module-drop-target': dropTargetModule === 'transactions' }"
+          :style="{ order: moduleOrderIndex('transactions') }"
+          :draggable="isLayoutEditing"
+          :tabindex="isLayoutEditing ? 0 : -1"
+          :aria-grabbed="draggedModule === 'transactions'"
+          aria-labelledby="transactions-title"
+          @dragstart="handleModuleDragStart('transactions', $event)"
+          @dragover="handleModuleDragOver('transactions', $event)"
+          @drop="handleModuleDrop('transactions', $event)"
+          @dragend="handleModuleDragEnd"
+          @keydown="handleModuleKeydown('transactions', $event)"
+        >
           <div class="module-head">
             <div class="module-title">
               <span class="number" aria-hidden="true">07</span>
@@ -1849,7 +2200,24 @@ onUnmounted(() => {
           <p class="footnote">{{ currentUser && !isPreviewPortfolio ? '交易資料已保存到你的雲端帳戶。' : '沒有交易也沒關係，有交易時再記錄即可。' }}</p>
         </section>
 
-        <section id="notes" class="module journal-module" aria-labelledby="notes-title">
+        <section
+          v-if="routeSection === 'today' || routeSection === 'notes'"
+          id="notes"
+          class="module journal-module"
+          data-module-key="notes"
+          data-scroll-panel
+          :class="{ 'module-dragging': draggedModule === 'notes', 'module-drop-target': dropTargetModule === 'notes' }"
+          :style="{ order: moduleOrderIndex('notes') }"
+          :draggable="isLayoutEditing"
+          :tabindex="isLayoutEditing ? 0 : -1"
+          :aria-grabbed="draggedModule === 'notes'"
+          aria-labelledby="notes-title"
+          @dragstart="handleModuleDragStart('notes', $event)"
+          @dragover="handleModuleDragOver('notes', $event)"
+          @drop="handleModuleDrop('notes', $event)"
+          @dragend="handleModuleDragEnd"
+          @keydown="handleModuleKeydown('notes', $event)"
+        >
           <div class="module-head">
             <div class="module-title">
               <span class="number" aria-hidden="true">08</span>
@@ -1909,7 +2277,25 @@ onUnmounted(() => {
         </section>
 
         <div class="lower-grid">
-          <section id="attention" class="module" aria-labelledby="attention-title" :aria-busy="watchLoading">
+          <section
+            v-if="routeSection === 'attention'"
+            id="attention"
+            class="module"
+            data-module-key="attention"
+            data-scroll-panel
+            :class="{ 'module-dragging': draggedModule === 'attention', 'module-drop-target': dropTargetModule === 'attention' }"
+            :style="{ order: moduleOrderIndex('attention') }"
+            :draggable="isLayoutEditing"
+            :tabindex="isLayoutEditing ? 0 : -1"
+            :aria-grabbed="draggedModule === 'attention'"
+            aria-labelledby="attention-title"
+            :aria-busy="watchLoading"
+            @dragstart="handleModuleDragStart('attention', $event)"
+            @dragover="handleModuleDragOver('attention', $event)"
+            @drop="handleModuleDrop('attention', $event)"
+            @dragend="handleModuleDragEnd"
+            @keydown="handleModuleKeydown('attention', $event)"
+          >
             <div class="module-head">
               <div class="module-title">
                 <span class="number" aria-hidden="true">04</span>
@@ -1950,7 +2336,23 @@ onUnmounted(() => {
             <p class="footnote">這裡記錄你設定的條件；條件判定只使用每日收盤價，不替你做風險判斷。</p>
           </section>
 
-          <section class="module" aria-labelledby="market-title">
+          <section
+            v-if="routeSection === 'market'"
+            class="module"
+            data-module-key="market"
+            data-scroll-panel
+            :class="{ 'module-dragging': draggedModule === 'market', 'module-drop-target': dropTargetModule === 'market' }"
+            :style="{ order: moduleOrderIndex('market') }"
+            :draggable="isLayoutEditing"
+            :tabindex="isLayoutEditing ? 0 : -1"
+            :aria-grabbed="draggedModule === 'market'"
+            aria-labelledby="market-title"
+            @dragstart="handleModuleDragStart('market', $event)"
+            @dragover="handleModuleDragOver('market', $event)"
+            @drop="handleModuleDrop('market', $event)"
+            @dragend="handleModuleDragEnd"
+            @keydown="handleModuleKeydown('market', $event)"
+          >
             <div class="module-head">
               <div class="module-title">
                 <span class="number" aria-hidden="true">05</span>
@@ -1984,12 +2386,14 @@ onUnmounted(() => {
           </section>
         </div>
       </div>
+      </Transition>
 
       <footer class="footer">
         <span>今天看完，也可以先去過你的生活。</span>
         <span>資料日期與來源均以各區塊標示為準。</span>
       </footer>
     </main>
+    <div class="route-outlet" aria-hidden="true"><NuxtPage /></div>
   </div>
 </template>
 
@@ -3200,6 +3604,2293 @@ onUnmounted(() => {
         scroll-behavior: auto !important;
         transition-duration: 0.01ms !important;
         animation-duration: 0.01ms !important;
+      }
+    }
+
+    /* Stitch-inspired journal pass: retain the data model, simplify the reading surface. */
+    :root {
+      --canvas: #F7F5F0;
+      --surface: #FBFAF6;
+      --ink: #3E3B35;
+      --muted: #6E6A61;
+      --quiet: #817B70;
+      --line: #DDDAD0;
+      --line-light: #E8E4DB;
+      --green: #547365;
+      --green-soft: #EEF2ED;
+      --ochre: #A77D5D;
+      --accent-coral: #B96152;
+      --accent-blue: #5E7F8C;
+      --sans: "Noto Sans JP", "Hiragino Sans", "Yu Gothic", "Noto Sans TC", ui-sans-serif, system-ui, sans-serif;
+      --serif: var(--sans);
+      --paper: var(--canvas);
+      --paper-deep: var(--green-soft);
+      --card: var(--surface);
+      --terracotta: var(--accent-coral);
+      --terracotta-soft: #F3E5DF;
+      --leaf: var(--green);
+      --leaf-soft: var(--green-soft);
+      --sky: var(--accent-blue);
+      --sky-soft: #E8EFF1;
+      --sun: var(--ochre);
+    }
+
+    html { background: var(--canvas); }
+    body {
+      min-width: 320px;
+      background-color: var(--canvas);
+      background-image: radial-gradient(circle at 18% 24%, rgb(255 255 255 / 0.24) 0 0.5px, transparent 0.8px), radial-gradient(circle at 74% 68%, rgb(62 59 53 / 0.035) 0 0.5px, transparent 0.85px);
+      background-size: 13px 17px, 19px 23px;
+      font-size: 13px;
+    }
+
+    .shell {
+      display: block;
+      min-height: 100vh;
+    }
+
+    .sidebar {
+      position: sticky;
+      top: 0;
+      z-index: 10;
+      display: flex;
+      flex-direction: row;
+      align-items: center;
+      justify-content: space-between;
+      gap: 28px;
+      min-height: 64px;
+      padding: 0 max(18px, calc((100vw - 1030px) / 2));
+      border-right: 0;
+      border-bottom: 0.5px solid var(--line);
+      background: var(--canvas);
+    }
+
+    .brand {
+      flex: 0 0 auto;
+      gap: 0;
+      padding: 0;
+    }
+
+    .brand-mark {
+      display: none;
+    }
+
+    .brand-name {
+      font-size: 15px;
+      font-weight: 500;
+      letter-spacing: 0.04em;
+    }
+
+    .brand-caption,
+    .sidebar-note,
+    .sidebar-footer,
+    .nav-label {
+      display: none;
+    }
+
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 22px;
+      flex-wrap: wrap;
+    }
+
+    .nav-link {
+      position: relative;
+      display: flex;
+      align-items: center;
+      min-height: 64px;
+      padding: 10px 0;
+      border-radius: 0;
+      color: var(--muted);
+      font-size: 11px;
+      transition: color 180ms ease-out;
+    }
+
+    .nav-link::before { display: none; }
+    .nav-link:hover,
+    .nav-link-active {
+      background: transparent;
+      color: var(--ink);
+      font-weight: 400;
+    }
+
+    .nav-link-active::after {
+      position: absolute;
+      right: 0;
+      bottom: 7px;
+      left: 0;
+      height: 1px;
+      background: var(--green);
+      content: "";
+    }
+
+    .content {
+      width: min(700px, calc(100% - 36px));
+      margin: 0 auto;
+      padding: 39px 0 116px;
+    }
+
+    .page-head {
+      display: block;
+      padding-bottom: 30px;
+    }
+
+    .page-kicker,
+    .label {
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 10px;
+      letter-spacing: 0.14em;
+    }
+
+    h1 {
+      max-width: 20ch;
+      font-size: 31px;
+      font-weight: 500;
+      letter-spacing: -0.02em;
+      line-height: 1.35;
+    }
+
+    h2 {
+      font-size: 18px;
+      font-weight: 500;
+      letter-spacing: -0.02em;
+      line-height: 1.55;
+    }
+
+    .head-meta {
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-top: 16px;
+      color: var(--muted);
+      font-size: 10px;
+      text-align: left;
+    }
+
+    .head-meta strong { color: var(--ink); }
+
+    .layout-edit-button,
+    .layout-editor-bar button {
+      border: 0;
+      border-bottom: 1px solid var(--green);
+      padding: 2px 0;
+      background: transparent;
+      color: var(--green);
+      font: inherit;
+      font-size: 10px;
+      cursor: pointer;
+    }
+
+    .layout-edit-button:hover,
+    .layout-edit-button[aria-pressed="true"] {
+      color: var(--accent-coral);
+      border-color: var(--accent-coral);
+    }
+
+    .layout-edit-button:focus-visible,
+    .layout-editor-bar button:focus-visible {
+      outline: 2px solid var(--accent-blue);
+      outline-offset: 4px;
+    }
+
+    .layout-editor-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-top: 16px;
+      padding: 10px 12px;
+      border: 1px dashed var(--accent-blue);
+      background: var(--sky-soft);
+      color: var(--ink);
+      font-size: 11px;
+    }
+
+    .layout-editor-bar button { flex: 0 0 auto; }
+
+    .auth-bar {
+      margin-top: 0;
+      padding: 13px 16px;
+      border: 0.5px solid var(--line);
+      border-radius: 2px;
+      background: var(--surface);
+    }
+
+    .dashboard {
+      gap: 20px;
+      padding-top: 20px;
+    }
+
+    .module {
+      padding: 23px 25px;
+      border: 0.5px solid var(--line);
+      border-radius: 2px;
+      background: var(--surface);
+      box-shadow: none;
+      transform-style: preserve-3d;
+      will-change: transform, opacity;
+    }
+
+    .summary { padding: 24px 26px 23px; background: var(--surface); }
+    .module-head { gap: 16px; }
+    .module-title { gap: 0; }
+    .number { display: none; }
+    .module-title .label { margin-bottom: 8px; }
+    .tag {
+      min-height: 25px;
+      padding: 0 8px;
+      border: 0.5px solid var(--line);
+      border-radius: 2px;
+      font-size: 9px;
+    }
+
+    .tag-warm {
+      border-color: var(--ochre);
+      background: #F3ECE6;
+      color: var(--ochre);
+    }
+
+    .portfolio-button {
+      min-height: 32px;
+      padding: 6px 11px;
+      border: 0.5px solid var(--green);
+      border-radius: 2px;
+      background: var(--surface);
+      color: var(--green);
+      font-size: 11px;
+      font-weight: 500;
+    }
+
+    .portfolio-button:hover {
+      border-color: var(--green);
+      background: var(--green-soft);
+    }
+
+    .summary-lead {
+      max-width: 65ch;
+      margin: 23px 0 0;
+      font-family: var(--serif);
+      font-size: 16px;
+      font-weight: 500;
+      letter-spacing: 0;
+      line-height: 1.9;
+    }
+
+    .summary-note,
+    .summary-details,
+    .summary-meta {
+      margin-left: 0;
+    }
+
+    .summary-note { margin-top: 15px; }
+    .summary-details { margin-top: 18px; }
+    .summary-details summary { color: var(--green); }
+    .summary-meta { gap: 20px; margin-top: 22px; }
+    .meta-cell strong { color: var(--ink); }
+    .meta-cell .good { color: var(--green); }
+
+    .two-column,
+    .lower-grid {
+      display: contents;
+    }
+
+    .metric-row { margin-top: 26px; }
+    .metric { font-size: 31px; font-weight: 450; letter-spacing: -0.02em; }
+    .allocation-pie-svg { background: var(--canvas); }
+    .allocation-detail-link { color: var(--green); }
+    .allocation-pie-segment { stroke: var(--surface); }
+    .allocation-cash-dot { background: var(--ochre); }
+    .holding,
+    .transaction-row,
+    .journal-entry,
+    .market-row { border-bottom-color: var(--line); }
+    .goal-progress { background: var(--line); }
+    .goal-progress span { background: var(--green); }
+    .progress span { background: var(--green); }
+    .footnote { color: var(--quiet); }
+    .footer { color: var(--muted); }
+
+    [data-scroll-panel] {
+      backface-visibility: hidden;
+      scroll-margin-top: 86px;
+    }
+
+    [data-module-key] {
+      position: relative;
+      box-shadow: var(--shadow-x, 0px) var(--shadow-y, 2px) 8px rgb(62 59 53 / 0.045);
+      cursor: default;
+      transition: box-shadow 180ms ease-out, opacity 180ms ease-out;
+    }
+
+    .is-layout-editing [data-module-key] {
+      cursor: grab;
+    }
+
+    .is-layout-editing [data-module-key]:active {
+      cursor: grabbing;
+    }
+
+    .has-dragging [data-module-key]:not(.module-dragging) {
+      opacity: 0.62;
+    }
+
+    [data-module-key].module-dragging {
+      z-index: 3;
+      border-color: var(--accent-coral);
+      box-shadow: 0 12px 22px rgb(62 59 53 / 0.16);
+      opacity: 0.98;
+      transform: rotate(0.8deg) scale(1.015) !important;
+    }
+
+    [data-module-key].module-drop-target {
+      border: 1px dashed var(--accent-blue);
+      background: #F1F5F1;
+    }
+
+    .portfolio-polaroid {
+      overflow: visible;
+    }
+
+    .portfolio-polaroid::before,
+    .portfolio-polaroid::after {
+      position: absolute;
+      z-index: 1;
+      top: -12px;
+      width: 68px;
+      height: 24px;
+      border: 1px solid rgb(167 125 93 / 0.2);
+      background: rgb(216 199 171 / 0.58);
+      box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.16);
+      content: "";
+      pointer-events: none;
+    }
+
+    .portfolio-polaroid::before {
+      left: 46px;
+      transform: rotate(-4deg);
+    }
+
+    .portfolio-polaroid::after {
+      right: 46px;
+      transform: rotate(5deg);
+    }
+
+    .portfolio-polaroid .holding {
+      position: relative;
+      margin-top: 9px;
+      padding: 14px;
+      border: 0.5px solid var(--line-light);
+      background: var(--canvas);
+      box-shadow: 0 4px 8px rgb(62 59 53 / 0.055);
+    }
+
+    .portfolio-polaroid .holdings {
+      border-top: 0;
+    }
+
+    .portfolio-polaroid .holding::before {
+      position: absolute;
+      top: -7px;
+      left: 19px;
+      width: 42px;
+      height: 15px;
+      border: 1px solid rgb(167 125 93 / 0.16);
+      background: rgb(216 199 171 / 0.44);
+      content: "";
+      pointer-events: none;
+      transform: rotate(-2deg);
+    }
+
+    .portfolio-polaroid .cash-detail {
+      margin-top: 9px;
+      padding: 14px;
+      border: 0.5px solid var(--line-light);
+      background: var(--surface);
+    }
+
+    @media (min-width: 721px) {
+      .shell {
+        display: grid;
+        grid-template-columns: 220px minmax(0, 1fr);
+        max-width: 1240px;
+        margin: 0 auto;
+        background: var(--surface);
+      }
+
+      .sidebar {
+        position: sticky;
+        top: 0;
+        display: flex;
+        height: 100vh;
+        min-height: 100vh;
+        align-self: start;
+        flex-direction: column;
+        align-items: stretch;
+        justify-content: flex-start;
+        padding: 31px 20px 24px;
+        border-right: 0.5px solid var(--line);
+        border-bottom: 0;
+        background: rgb(238 242 237 / 0.62);
+      }
+
+      .brand-mark {
+        display: grid;
+        width: 35px;
+        height: 35px;
+        place-items: center;
+        border: 1px solid var(--accent-coral);
+        border-radius: 50%;
+        color: var(--accent-coral);
+        font-family: var(--serif);
+        font-size: 18px;
+      }
+
+      .brand-caption,
+      .sidebar-note,
+      .sidebar-footer,
+      .nav-label {
+        display: block;
+      }
+
+      .sidebar-note {
+        margin: 53px 8px 27px;
+        color: var(--muted);
+        font-family: var(--serif);
+        font-size: 15px;
+        font-style: italic;
+        line-height: 1.65;
+      }
+
+      .nav-label {
+        margin: 0 9px 10px;
+        color: var(--quiet);
+        font-size: 10px;
+        letter-spacing: 0.08em;
+      }
+
+      .nav {
+        display: grid;
+        gap: 3px;
+      }
+
+      .nav-link {
+        min-height: 42px;
+        padding: 0 10px;
+        border-radius: 8px;
+      }
+
+      .nav-link::before {
+        display: block;
+        width: 6px;
+        height: 6px;
+        margin-right: 10px;
+        border: 1px solid currentColor;
+        border-radius: 50%;
+        content: "";
+      }
+
+      .nav-link-active {
+        background: var(--green-soft);
+        color: var(--green);
+        font-weight: 700;
+      }
+
+      .nav-link-active::after { display: none; }
+      .sidebar-footer { margin-top: auto; }
+      .content { width: min(100%, 1100px); padding: 42px clamp(28px, 5vw, 64px) 64px; }
+    }
+
+    @media (max-width: 720px) {
+      .sidebar {
+        display: block;
+        padding: 13px 15px 5px;
+      }
+
+      .brand { min-height: 32px; }
+      .nav {
+        justify-content: flex-start;
+        gap: 15px;
+        width: 100%;
+        margin-top: 0;
+        overflow-x: auto;
+        flex-wrap: nowrap;
+        scrollbar-width: none;
+      }
+
+      .nav::-webkit-scrollbar { display: none; }
+      .nav-link { flex: 0 0 auto; min-height: 38px; padding: 6px 0; }
+      .nav-link-active::after { bottom: 0; }
+      .content { width: min(100% - 30px, 700px); padding: 28px 0 84px; }
+      .page-head { padding-bottom: 22px; }
+      .head-meta { margin-top: 13px; }
+      .layout-editor-bar { align-items: flex-start; flex-direction: column; gap: 8px; }
+      .module { padding: 18px 17px; }
+      .summary { padding: 21px 17px; }
+      .summary-lead { font-size: 15px; }
+      .module-head { align-items: flex-start; }
+      .auth-bar { align-items: flex-start; flex-direction: column; }
+      .footer { align-items: flex-start; flex-direction: column; gap: 4px; }
+    }
+
+    @media (max-width: 430px) {
+      h1 { max-width: none; font-size: 26px; }
+      h2 { font-size: 17px; }
+      .module-head { gap: 9px; }
+      .tag { padding: 0 7px; font-size: 8px; }
+      .metric { font-size: 27px; }
+      .portfolio-polaroid::before { left: 20px; }
+      .portfolio-polaroid::after { right: 20px; }
+    }
+
+    /* Stitch reference layout: one quiet header, then an open notebook spread. */
+    .shell {
+      display: block;
+      width: min(1050px, calc(100% - 32px));
+      max-width: none;
+      margin: 16px auto 72px;
+      overflow: visible;
+      border: 1px solid rgb(221 218 208 / 0.8);
+      border-radius: 14px;
+      background: rgb(251 250 246 / 0.72);
+      box-shadow: 0 10px 28px rgb(62 59 53 / 0.08);
+    }
+
+    .sidebar {
+      position: relative;
+      top: auto;
+      z-index: 4;
+      display: flex;
+      height: auto;
+      min-height: 125px;
+      padding: 22px 30px 12px;
+      border: 0;
+      background: transparent;
+      align-items: center;
+      flex-direction: column;
+      gap: 0;
+      justify-content: flex-start;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      flex-direction: column;
+      gap: 3px;
+      text-align: center;
+    }
+
+    .brand-mark,
+    .sidebar-note,
+    .sidebar-footer,
+    .nav-label {
+      display: none;
+    }
+
+    .brand-name {
+      color: var(--ink);
+      font-size: clamp(25px, 3.15vw, 39px);
+      font-weight: 400;
+      letter-spacing: -0.035em;
+      line-height: 1.12;
+      white-space: nowrap;
+    }
+
+    .brand-caption {
+      display: none;
+      color: var(--quiet);
+      font-size: 10px;
+      letter-spacing: 0.08em;
+    }
+
+    .nav {
+      display: flex;
+      justify-content: center;
+      gap: clamp(16px, 2.4vw, 28px);
+      margin-top: 13px;
+    }
+
+    .nav-link {
+      min-height: 27px;
+      padding: 0 0 8px;
+      border-radius: 0;
+      color: var(--ink);
+      font-size: 13px;
+    }
+
+    .nav-link:hover,
+    .nav-link-active {
+      background: transparent;
+      color: var(--ink);
+      font-weight: 400;
+    }
+
+    .nav-link-active::after {
+      right: 0;
+      bottom: 1px;
+      left: 0;
+      height: 1px;
+      background: var(--ink);
+    }
+
+    .content {
+      position: relative;
+      width: auto;
+      margin: 0;
+      padding: 0 14px 48px;
+    }
+
+    .page-head {
+      position: absolute;
+      top: -51px;
+      right: 28px;
+      z-index: 6;
+      padding: 0;
+    }
+
+    .page-head > div:first-child,
+    .head-meta > span,
+    .head-meta > strong {
+      display: none;
+    }
+
+    .head-meta {
+      display: block;
+      margin: 0;
+    }
+
+    .layout-edit-button {
+      min-height: 24px;
+      padding: 4px 0;
+      border: 0;
+      color: var(--muted);
+      font-size: 10px;
+    }
+
+    .auth-bar {
+      position: absolute;
+      top: -51px;
+      left: 28px;
+      z-index: 6;
+      display: block;
+      margin: 0;
+      padding: 4px 0;
+      border: 0;
+      background: transparent;
+    }
+
+    .auth-bar > div { display: none; }
+    .auth-button {
+      min-height: 24px;
+      padding: 4px 0;
+      border: 0;
+      background: transparent;
+      color: var(--quiet);
+      font-size: 10px;
+    }
+
+    .dashboard {
+      position: relative;
+      isolation: isolate;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      grid-template-areas:
+        "summary portfolio"
+        "notes portfolio"
+        "goals attention"
+        "snapshots market"
+        "news transactions";
+      gap: 0 40px;
+      align-items: start;
+      margin: 0;
+      padding: 30px 34px 48px;
+      border: 1px solid #b49a79;
+      border-radius: 23px 23px 5px 5px;
+      background: var(--canvas);
+      box-shadow: inset 0 0 0 6px rgb(255 255 255 / 0.27), 0 4px 0 rgb(146 113 78 / 0.18);
+    }
+
+    .dashboard::before {
+      position: absolute;
+      top: 10px;
+      bottom: 12px;
+      left: 50%;
+      z-index: -1;
+      width: 1px;
+      background: rgb(180 169 153 / 0.7);
+      box-shadow: -8px 0 10px rgb(91 78 61 / 0.08), 8px 0 10px rgb(91 78 61 / 0.08);
+      content: "";
+      pointer-events: none;
+    }
+
+    .dashboard::after {
+      position: absolute;
+      top: 0;
+      right: 50%;
+      bottom: 0;
+      left: 50%;
+      background: linear-gradient(90deg, transparent, rgb(91 78 61 / 0.045), transparent);
+      content: "";
+      pointer-events: none;
+    }
+
+    .two-column,
+    .lower-grid {
+      display: contents;
+    }
+
+    .dashboard > [data-module-key="summary"] { grid-area: summary; }
+    .dashboard > [data-module-key="news"] { grid-area: news; }
+    .dashboard > [data-module-key="portfolio"] { grid-area: portfolio; }
+    .dashboard > [data-module-key="goals"] { grid-area: goals; }
+    .dashboard > [data-module-key="snapshots"] { grid-area: snapshots; }
+    .dashboard > [data-module-key="transactions"] { grid-area: transactions; }
+    .dashboard > [data-module-key="notes"] { grid-area: notes; }
+    .dashboard > [data-module-key="attention"] { grid-area: attention; }
+    .dashboard > [data-module-key="market"] { grid-area: market; }
+
+    .dashboard [data-module-key="portfolio"] { grid-area: portfolio; }
+    .dashboard [data-module-key="goals"] { grid-area: goals; }
+    .dashboard [data-module-key="attention"] { grid-area: attention; }
+    .dashboard [data-module-key="market"] { grid-area: market; }
+
+    .dashboard.is-layout-editing {
+      grid-template-areas: none;
+      grid-auto-flow: row;
+    }
+
+    .dashboard.is-layout-editing [data-module-key] { grid-area: auto; }
+
+    .module,
+    .summary {
+      min-width: 0;
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      box-shadow: none;
+    }
+
+    .summary {
+      position: relative;
+      z-index: 1;
+      margin: 0 0 22px;
+      padding: 25px 26px 22px;
+      border: 10px solid #b7b8b5;
+      border-radius: 17px;
+      background: rgb(251 250 246 / 0.92);
+      box-shadow: 0 9px 7px rgb(62 59 53 / 0.15);
+      transform: rotate(-0.35deg);
+    }
+
+    .summary::before,
+    .journal-module::before {
+      position: absolute;
+      top: -13px;
+      left: 50%;
+      width: 102px;
+      height: 30px;
+      border: 1px solid rgb(167 125 93 / 0.16);
+      background: rgb(216 199 171 / 0.58);
+      box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.14);
+      content: "";
+      pointer-events: none;
+      transform: translateX(-50%) rotate(-1deg);
+    }
+
+    .summary .module-title,
+    .journal-module .module-title {
+      align-items: center;
+    }
+
+    .summary .module-title .label,
+    .journal-module .module-title .label {
+      display: none;
+    }
+
+    .summary h2,
+    .journal-module h2 {
+      font-family: "Klee One", "Segoe Print", "Bradley Hand", cursive;
+      font-size: 25px;
+      font-weight: 500;
+      letter-spacing: 0;
+      line-height: 1.25;
+    }
+
+    .summary-lead {
+      margin-top: 22px;
+      font-family: var(--sans);
+      font-size: 16px;
+      line-height: 1.8;
+    }
+
+    .summary-meta {
+      gap: 14px;
+      margin-top: 22px;
+      padding-top: 14px;
+      border-top: 1px solid var(--line);
+    }
+
+    .journal-module {
+      position: relative;
+      z-index: 1;
+      min-height: 284px;
+      margin: 0 0 24px;
+      padding: 26px 24px 24px;
+      border: 1px solid var(--line-light);
+      background-color: rgb(251 250 246 / 0.9);
+      background-image: linear-gradient(to bottom, transparent 27px, rgb(221 218 208 / 0.7) 28px, transparent 29px);
+      background-position: 0 43px;
+      background-size: 100% 28px;
+      box-shadow: 0 5px 9px rgb(62 59 53 / 0.08);
+      transform: rotate(0.28deg);
+    }
+
+    .journal-intro,
+    .journal-module .transaction-empty-copy {
+      max-width: 34ch;
+      margin-top: 20px;
+      font-family: "Klee One", "Segoe Print", "Bradley Hand", cursive;
+      font-size: 16px;
+      line-height: 1.9;
+    }
+
+    .portfolio-polaroid {
+      position: relative;
+      z-index: 1;
+      align-self: start;
+      min-height: 500px;
+      padding: 26px 0 24px;
+      overflow: visible;
+    }
+
+    .portfolio-polaroid::before,
+    .portfolio-polaroid::after {
+      top: 3px;
+      width: 84px;
+      height: 28px;
+    }
+
+    .portfolio-polaroid::before { left: 20px; transform: rotate(-4deg); }
+    .portfolio-polaroid::after { right: 20px; transform: rotate(5deg); }
+    .portfolio-polaroid .module-head { padding: 0 18px; }
+    .portfolio-polaroid .module-head .label { display: none; }
+    .portfolio-polaroid .module-head h2 {
+      font-family: "Klee One", "Segoe Print", "Bradley Hand", cursive;
+      font-size: 24px;
+    }
+
+    .portfolio-polaroid .metric-row,
+    .portfolio-polaroid .allocation-pie-svg,
+    .portfolio-polaroid .allocation-note,
+    .portfolio-polaroid .footnote,
+    .portfolio-polaroid .portfolio-empty-copy {
+      display: none;
+    }
+
+    .portfolio-polaroid .portfolio-details,
+    .portfolio-polaroid .holdings {
+      display: grid;
+      gap: 24px;
+      border: 0;
+    }
+
+    .portfolio-polaroid .portfolio-details { margin-top: 17px; }
+
+    .portfolio-polaroid .holding,
+    .portfolio-polaroid .cash-detail {
+      position: relative;
+      display: flex;
+      min-height: 158px;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin: 0 8px;
+      padding: 25px 20px 18px;
+      border: 1px solid var(--line-light);
+      background: rgb(251 250 246 / 0.96);
+      box-shadow: 0 7px 9px rgb(62 59 53 / 0.12);
+      transform: rotate(-0.8deg);
+    }
+
+    .portfolio-polaroid .holding:nth-child(2n) { transform: rotate(0.65deg); }
+    .portfolio-polaroid .holding:nth-child(3n) { transform: rotate(-0.2deg); }
+
+    .portfolio-polaroid .holding::before,
+    .portfolio-polaroid .cash-detail::before {
+      top: -12px;
+      left: 50%;
+      width: 86px;
+      height: 25px;
+      background: rgb(216 199 171 / 0.58);
+      transform: translateX(-50%) rotate(-2deg);
+    }
+
+    .portfolio-polaroid .holding > div:first-child,
+    .portfolio-polaroid .holding-value {
+      position: relative;
+      z-index: 1;
+    }
+
+    .portfolio-polaroid .holding > div:first-child strong,
+    .portfolio-polaroid .holding-value strong {
+      font-size: 21px;
+      font-weight: 600;
+    }
+
+    .portfolio-polaroid .holding > div:first-child span,
+    .portfolio-polaroid .holding-value span {
+      color: var(--muted);
+      font-size: 11px;
+    }
+
+    .portfolio-polaroid .holding-value { text-align: right; }
+
+    .portfolio-polaroid .cash-detail {
+      min-height: 102px;
+      margin-top: 0;
+      padding-top: 21px;
+      transform: rotate(0.4deg);
+    }
+
+    .dashboard > [data-module-key="news"],
+    .dashboard > [data-module-key="goals"],
+    .dashboard > [data-module-key="snapshots"],
+    .dashboard > [data-module-key="transactions"],
+    .dashboard > [data-module-key="attention"],
+    .dashboard > [data-module-key="market"] {
+      margin-top: 28px;
+      padding: 25px 10px;
+      border-top: 1px solid var(--line);
+    }
+
+    .footer {
+      padding: 19px 10px 0;
+      color: var(--muted);
+    }
+
+    @media (max-width: 720px) {
+      .shell {
+        width: calc(100% - 20px);
+        margin: 10px auto 32px;
+        border-radius: 10px;
+      }
+
+      .sidebar {
+        min-height: 103px;
+        padding: 18px 14px 8px;
+      }
+
+      .brand-name {
+        max-width: 100%;
+        font-size: 23px;
+        white-space: normal;
+      }
+
+      .brand-caption { display: block; font-size: 9px; }
+      .nav {
+        justify-content: flex-start;
+        width: 100%;
+        gap: 17px;
+        margin-top: 11px;
+        overflow-x: auto;
+      }
+
+      .nav-link {
+        flex: 0 0 auto;
+        min-height: 25px;
+        font-size: 11px;
+      }
+
+      .content { padding: 0 8px 28px; }
+      .page-head { top: -38px; right: 14px; }
+      .auth-bar { top: -38px; left: 14px; }
+      .auth-button { font-size: 9px; }
+
+      .dashboard {
+        display: block;
+        padding: 28px 16px 34px;
+        border-radius: 17px 17px 4px 4px;
+      }
+
+      .dashboard::before { left: 50%; }
+      .dashboard > [data-module-key] {
+        display: block;
+        margin: 0 0 24px;
+        padding: 22px 2px;
+        border-top: 1px solid var(--line);
+      }
+
+      .dashboard > [data-module-key="summary"] {
+        margin-bottom: 22px;
+        padding: 25px 17px 22px;
+        border-top: 10px solid #b7b8b5;
+      }
+
+      .portfolio-polaroid { min-height: 0; padding: 24px 0; }
+      .portfolio-polaroid .holding,
+      .portfolio-polaroid .cash-detail { margin-right: 5px; margin-left: 5px; }
+      .portfolio-polaroid .module-head { padding: 0 5px; }
+      .journal-module { min-height: 250px; }
+      .dashboard::after { display: none; }
+      .footer { align-items: flex-start; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .summary,
+      .journal-module,
+      .portfolio-polaroid .holding,
+      .portfolio-polaroid .cash-detail { transform: none; }
+    }
+
+    /* Keep the right-page polaroids floating so the left-page notes stay in view. */
+    .portfolio-polaroid {
+      height: 0;
+      min-height: 0;
+      padding: 0;
+    }
+
+    .portfolio-polaroid .module-head,
+    .portfolio-polaroid .portfolio-details {
+      position: absolute;
+      right: 0;
+      width: 100%;
+    }
+
+    .portfolio-polaroid .module-head { top: 26px; }
+    .portfolio-polaroid .portfolio-details { top: 95px; margin-top: 0; }
+    .portfolio-polaroid .holding { width: 82%; margin-right: 0; margin-left: auto; }
+
+    .dashboard.is-layout-editing .portfolio-polaroid {
+      height: auto;
+      min-height: 500px;
+      padding: 26px 0 24px;
+    }
+
+    .dashboard.is-layout-editing .portfolio-polaroid .module-head,
+    .dashboard.is-layout-editing .portfolio-polaroid .portfolio-details {
+      position: static;
+      width: auto;
+    }
+
+    @media (max-width: 720px) {
+      .portfolio-polaroid {
+        height: auto;
+        min-height: 0;
+        padding: 24px 0;
+      }
+
+      .portfolio-polaroid .module-head,
+      .portfolio-polaroid .portfolio-details {
+        position: static;
+        width: auto;
+      }
+
+      .portfolio-polaroid .holding { width: auto; margin-right: 5px; margin-left: 5px; }
+    }
+
+    /* The menu is a set of physical page tabs on desktop, not a second toolbar. */
+    @media (min-width: 721px) {
+      .sidebar { overflow: visible; }
+
+      .nav {
+        position: absolute;
+        top: 130px;
+        right: -20px;
+        z-index: 8;
+        display: flex;
+        width: 74px;
+        align-items: stretch;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .nav-link {
+        display: flex;
+        width: 74px;
+        min-height: 38px;
+        align-items: center;
+        justify-content: center;
+        padding: 8px 9px;
+        border: 1px solid rgb(167 125 93 / 0.28);
+        border-radius: 6px 0 0 6px;
+        color: var(--ink);
+        font-size: 10px;
+        line-height: 1.35;
+        text-align: center;
+        box-shadow: 2px 3px 0 rgb(62 59 53 / 0.08);
+        transition: transform 180ms ease-out, box-shadow 180ms ease-out, background-color 180ms ease-out;
+      }
+
+      .nav-link:nth-child(1) { background: #e3ebe3; transform: rotate(-1deg); }
+      .nav-link:nth-child(2) { background: #f1e6d9; transform: translateX(-7px) rotate(1deg); }
+      .nav-link:nth-child(3) { background: #e8eef0; transform: translateX(-4px) rotate(-0.5deg); }
+      .nav-link:nth-child(4) { background: #ece5d4; transform: translateX(-9px) rotate(1.2deg); }
+      .nav-link:nth-child(5) { background: #e9e2e4; transform: translateX(-3px) rotate(-1deg); }
+      .nav-link:nth-child(6) { background: #e6e9df; transform: translateX(-8px) rotate(0.6deg); }
+      .nav-link:nth-child(7) { background: #f0e3d9; transform: translateX(-2px) rotate(-0.8deg); }
+      .nav-link:nth-child(8) { background: #e8eef0; transform: translateX(-5px) rotate(0.8deg); }
+      .nav-link:nth-child(9) { background: #e6e9df; transform: translateX(-3px) rotate(-0.6deg); }
+
+      .nav-link:hover,
+      .nav-link:focus-visible {
+        color: var(--ink);
+        box-shadow: 4px 5px 0 rgb(62 59 53 / 0.12);
+        transform: translateX(-7px) rotate(0deg);
+      }
+
+      .nav-link-active {
+        background: var(--green-soft) !important;
+        color: var(--green);
+        font-weight: 700;
+        transform: translateX(-7px) rotate(0deg);
+      }
+
+      .nav-link-active::after { display: none; }
+    }
+
+    @media (max-width: 720px) {
+      .nav {
+        position: static;
+        display: flex;
+        width: 100%;
+        align-items: center;
+        flex-direction: row;
+      }
+
+      .nav-link,
+      .nav-link:nth-child(n) {
+        width: auto;
+        min-height: 25px;
+        padding: 0 0 8px;
+        border: 0;
+        border-radius: 0;
+        background: transparent;
+        box-shadow: none;
+        transform: none;
+      }
+
+      .nav-link:hover,
+      .nav-link:focus-visible,
+      .nav-link-active { transform: none; }
+      .nav-link-active::after { display: block; }
+    }
+
+    .route-outlet { display: none; }
+
+    .page-turn-enter-active,
+    .page-turn-leave-active {
+      transition: opacity 380ms ease-out, transform 480ms cubic-bezier(0.22, 0.7, 0.2, 1);
+      transform-origin: 50% 50%;
+    }
+
+    .page-turn-enter-from {
+      opacity: 0;
+      transform: perspective(1200px) rotateY(-5deg) translateX(18px);
+    }
+
+    .page-turn-leave-to {
+      opacity: 0;
+      transform: perspective(1200px) rotateY(5deg) translateX(-18px);
+    }
+
+    /* A route owns one physical page; the overview keeps the open-spread composition. */
+    .dashboard.is-route-page {
+      display: block;
+      min-height: 640px;
+      padding: 34px 36px 52px;
+    }
+
+    .dashboard.is-route-page [data-module-key] {
+      display: block;
+      width: min(100%, 760px);
+      min-height: 520px;
+      margin: 0 auto;
+      padding: 36px 34px;
+      border: 0;
+      border-top: 0;
+      background: rgb(251 250 246 / 0.74);
+      box-shadow: none;
+      grid-area: auto !important;
+    }
+
+    .dashboard.is-route-page .summary {
+      min-height: 420px;
+      padding: 32px 34px 28px;
+    }
+
+    .dashboard.is-route-page .portfolio-polaroid {
+      height: auto;
+      min-height: 0;
+      padding: 30px 0 36px;
+    }
+
+    .dashboard.is-route-page .portfolio-polaroid .module-head,
+    .dashboard.is-route-page .portfolio-polaroid .portfolio-details {
+      position: static;
+      width: auto;
+    }
+
+    .dashboard.is-route-page .portfolio-polaroid .portfolio-details {
+      margin-top: 24px;
+    }
+
+    .dashboard.is-route-page .portfolio-polaroid .holding,
+    .dashboard.is-route-page .portfolio-polaroid .cash-detail {
+      width: min(100%, 520px);
+      margin-right: auto;
+      margin-left: auto;
+    }
+
+    @media (max-width: 720px) {
+      .dashboard.is-route-page {
+        min-height: 520px;
+        padding: 28px 17px 36px;
+      }
+
+      .dashboard.is-route-page [data-module-key] {
+        width: 100%;
+        min-height: 430px;
+        padding: 28px 4px;
+      }
+
+      .dashboard.is-route-page .summary {
+        min-height: 360px;
+        padding: 25px 17px 22px;
+      }
+
+      .dashboard.is-route-page .portfolio-polaroid { padding: 24px 0; }
+      .dashboard.is-route-page .portfolio-polaroid .holding,
+      .dashboard.is-route-page .portfolio-polaroid .cash-detail { width: auto; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .page-turn-enter-active,
+      .page-turn-leave-active {
+        transition: opacity 1ms linear;
+        transform: none;
+      }
+    }
+
+    /* shadcn workbench: existing product tokens, familiar primitives, less ornament. */
+    :root {
+      --radius: 10px;
+      --background: var(--canvas);
+      --foreground: var(--ink);
+      --card: var(--surface);
+      --card-foreground: var(--ink);
+      --border: var(--line);
+      --primary: var(--green);
+      --primary-foreground: var(--surface);
+      --muted-foreground: var(--muted);
+    }
+
+    body {
+      min-width: 0;
+      padding: 20px;
+      background: var(--background);
+      font-family: var(--sans);
+    }
+
+    .shell {
+      display: grid;
+      grid-template-columns: 236px minmax(0, 1fr);
+      width: min(1280px, 100%);
+      min-height: calc(100vh - 40px);
+      margin: 0 auto;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--card);
+      box-shadow: 0 5px 12px rgb(62 59 53 / 0.06);
+    }
+
+    .sidebar {
+      position: sticky;
+      top: 0;
+      display: flex;
+      min-height: calc(100vh - 40px);
+      align-items: stretch;
+      flex-direction: column;
+      gap: 0;
+      padding: 24px 14px;
+      border-right: 1px solid var(--border);
+      background: var(--card);
+    }
+
+    .brand {
+      align-items: center;
+      flex-direction: row;
+      gap: 10px;
+      text-align: left;
+    }
+
+    .brand-mark {
+      display: grid;
+      width: 32px;
+      height: 32px;
+      flex: 0 0 32px;
+      place-items: center;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      background: var(--green-soft);
+      color: var(--green);
+      font-size: 16px;
+    }
+
+    .brand-name {
+      max-width: 18ch;
+      color: var(--foreground);
+      font-size: 14px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+      line-height: 1.25;
+      white-space: normal;
+    }
+
+    .brand-caption {
+      display: block;
+      margin-top: 3px;
+      color: var(--quiet);
+      font-size: 10px;
+      letter-spacing: 0;
+    }
+
+    .sidebar-note {
+      display: block;
+      margin: 28px 8px 22px;
+      padding: 12px;
+      border: 1px solid var(--line-light);
+      border-radius: 8px;
+      background: var(--green-soft);
+      color: var(--green);
+      font-size: 12px;
+      line-height: 1.65;
+    }
+
+    .nav-label {
+      display: block;
+      margin: 0 10px 8px;
+      color: var(--quiet);
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .nav {
+      position: static;
+      display: grid;
+      width: auto;
+      align-items: stretch;
+      flex-direction: column;
+      gap: 4px;
+      margin: 0;
+      overflow: visible;
+    }
+
+    .nav-link,
+    .nav-link:nth-child(n) {
+      display: flex;
+      width: 100%;
+      min-height: 40px;
+      align-items: center;
+      justify-content: flex-start;
+      padding: 9px 12px;
+      border: 1px solid transparent;
+      border-radius: 8px;
+      background: transparent !important;
+      box-shadow: none;
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1.35;
+      text-align: left;
+      transform: none !important;
+    }
+
+    .nav-link::before {
+      display: block;
+      width: 6px;
+      height: 6px;
+      flex: 0 0 6px;
+      margin: 0 10px 0 1px;
+      border-radius: 50%;
+      background: currentColor;
+      content: "";
+      opacity: 0.35;
+    }
+
+    .nav-link:hover,
+    .nav-link:focus-visible {
+      background: var(--canvas) !important;
+      color: var(--foreground);
+      transform: none !important;
+    }
+
+    .nav-link-active {
+      background: var(--green-soft) !important;
+      color: var(--green);
+      font-weight: 650;
+    }
+
+    .nav-link-active::before {
+      opacity: 1;
+    }
+
+    .nav-link-active::after {
+      display: none;
+    }
+
+    .sidebar-footer {
+      display: block;
+      margin-top: auto;
+      padding: 18px 10px 0;
+      border-top: 1px solid var(--line-light);
+      color: var(--muted);
+      font-size: 11px;
+      line-height: 1.6;
+    }
+
+    .sidebar-footer .updated {
+      margin-bottom: 3px;
+      color: var(--quiet);
+      font-size: 10px;
+    }
+
+    .content {
+      width: auto;
+      margin: 0;
+      padding: 32px 36px 48px;
+    }
+
+    .page-head {
+      position: static;
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 24px;
+      margin: 0 0 22px;
+      padding: 0;
+    }
+
+    .page-head > div:first-child {
+      display: block;
+    }
+
+    .page-kicker {
+      display: block;
+      margin: 0 0 8px;
+      color: var(--green);
+      font-size: 12px;
+      font-weight: 650;
+    }
+
+    .page-head h1 {
+      max-width: 30ch;
+      margin: 0;
+      color: var(--foreground);
+      font-family: var(--sans);
+      font-size: 30px;
+      font-weight: 650;
+      letter-spacing: -0.025em;
+      line-height: 1.18;
+      text-wrap: balance;
+    }
+
+    .page-description {
+      max-width: 62ch;
+      margin: 8px 0 0;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.6;
+    }
+
+    .head-meta {
+      display: grid;
+      flex: 0 0 auto;
+      gap: 4px;
+      margin: 0;
+      text-align: right;
+    }
+
+    .head-meta > span {
+      display: block;
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .head-meta > strong {
+      display: block;
+      color: var(--quiet);
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 500;
+    }
+
+    .auth-bar {
+      position: static;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin: 0 0 16px;
+      padding: 12px 14px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--canvas);
+    }
+
+    .auth-bar > div {
+      display: grid;
+      min-width: 0;
+      gap: 3px;
+    }
+
+    .auth-label {
+      margin: 0;
+      color: var(--quiet);
+      font-size: 10px;
+    }
+
+    .auth-bar strong {
+      overflow: hidden;
+      color: var(--foreground);
+      font-size: 12px;
+      font-weight: 600;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .auth-preview-note {
+      color: var(--muted);
+      font-size: 10px;
+    }
+
+    .layout-editor-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin: 0 0 16px;
+      padding: 10px 12px;
+      border: 1px dashed var(--line);
+      border-radius: 8px;
+      background: var(--green-soft);
+      color: var(--green);
+      font-size: 12px;
+    }
+
+    .dashboard {
+      display: grid;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      grid-template-areas:
+        "summary summary summary summary summary summary summary portfolio portfolio portfolio portfolio portfolio"
+        "notes notes notes notes notes notes notes portfolio portfolio portfolio portfolio portfolio";
+      gap: 16px;
+      align-items: start;
+      margin: 0;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      box-shadow: none;
+    }
+
+    .dashboard::before,
+    .dashboard::after {
+      display: none;
+    }
+
+    .dashboard > [data-module-key="summary"] { grid-area: summary !important; }
+    .dashboard [data-module-key="portfolio"] { grid-area: portfolio !important; }
+    .dashboard [data-module-key="notes"] { grid-area: notes !important; }
+
+    .dashboard.is-layout-editing {
+      grid-template-areas: none;
+    }
+
+    .dashboard.is-layout-editing [data-module-key] {
+      grid-area: auto !important;
+      grid-column: span 6;
+    }
+
+    .dashboard .module,
+    .dashboard .summary,
+    .dashboard .ui-card {
+      min-width: 0;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--card);
+      box-shadow: 0 3px 10px rgb(62 59 53 / 0.05);
+      transform: none;
+    }
+
+    .dashboard .summary {
+      margin: 0;
+      padding: 24px;
+    }
+
+    .dashboard .summary::before,
+    .dashboard .summary::after,
+    .dashboard .journal-module::before,
+    .dashboard .journal-module::after,
+    .dashboard .portfolio-polaroid::before,
+    .dashboard .portfolio-polaroid::after {
+      display: none;
+    }
+
+    .module-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+      margin: 0 0 20px;
+      padding: 0;
+    }
+
+    .module-title .number {
+      display: none;
+    }
+
+    .module-title .label {
+      display: block;
+      margin: 0 0 4px;
+      color: var(--quiet);
+      font-size: 11px;
+      font-weight: 550;
+      letter-spacing: 0;
+    }
+
+    .module-title h2,
+    .summary h2,
+    .journal-module h2,
+    .portfolio-polaroid .module-head h2 {
+      margin: 0;
+      color: var(--foreground);
+      font-family: var(--sans);
+      font-size: 19px;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+      line-height: 1.3;
+      text-wrap: balance;
+    }
+
+    .summary-lead {
+      max-width: 60ch;
+      margin: 0;
+      font-family: var(--sans);
+      font-size: 15px;
+      line-height: 1.75;
+    }
+
+    .summary-note {
+      margin: 12px 0 0;
+      color: var(--muted);
+      font-size: 12px;
+      line-height: 1.6;
+    }
+
+    .summary-details {
+      margin-top: 18px;
+      padding-top: 14px;
+      border-top: 1px solid var(--line-light);
+      color: var(--muted);
+      font-size: 12px;
+    }
+
+    .summary-details summary {
+      color: var(--foreground);
+      cursor: pointer;
+      font-weight: 600;
+    }
+
+    .summary-details ul {
+      display: grid;
+      gap: 6px;
+      margin: 12px 0 0;
+      padding-left: 18px;
+    }
+
+    .summary-meta {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      margin-top: 22px;
+      padding-top: 14px;
+      border-top: 1px solid var(--line-light);
+    }
+
+    .meta-cell {
+      display: grid;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .meta-cell span {
+      color: var(--quiet);
+      font-size: 10px;
+    }
+
+    .meta-cell strong {
+      overflow: hidden;
+      color: var(--foreground);
+      font-size: 11px;
+      font-weight: 600;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .ui-card[data-module-key="summary"] {
+      padding: 24px;
+    }
+
+    .ui-badge {
+      display: inline-flex;
+      min-height: 26px;
+      align-items: center;
+      justify-content: center;
+      padding: 4px 9px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: var(--canvas);
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1;
+      white-space: nowrap;
+    }
+
+    .ui-badge-warm {
+      border-color: var(--line);
+      background: var(--green-soft);
+      color: var(--green);
+    }
+
+    .tag {
+      min-height: 26px;
+      padding: 5px 9px;
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: var(--canvas);
+      color: var(--muted);
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1;
+    }
+
+    .tag-warm {
+      border-color: var(--line);
+      background: var(--green-soft);
+      color: var(--green);
+    }
+
+    .ui-button,
+    .portfolio-button {
+      display: inline-flex;
+      min-height: 36px;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 0 13px;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      background: transparent;
+      color: var(--foreground);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1;
+      cursor: pointer;
+      transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+    }
+
+    .ui-button-sm,
+    .layout-edit-button {
+      min-height: 32px;
+      padding: 0 11px;
+      font-size: 11px;
+    }
+
+    .ui-button-default {
+      border-color: var(--green);
+      background: var(--green);
+      color: var(--surface);
+    }
+
+    .ui-button-ghost {
+      border-color: transparent;
+      color: var(--muted);
+    }
+
+    .ui-button:hover,
+    .portfolio-button:hover,
+    .ui-button:focus-visible,
+    .portfolio-button:focus-visible {
+      border-color: var(--green);
+      background: var(--green-soft);
+      color: var(--green);
+    }
+
+    .ui-button-default:hover {
+      background: var(--green);
+      color: var(--surface);
+    }
+
+    .ui-button:focus-visible,
+    .portfolio-button:focus-visible {
+      outline: 2px solid var(--green);
+      outline-offset: 2px;
+    }
+
+    .ui-button:disabled,
+    .portfolio-button:disabled {
+      cursor: not-allowed;
+      opacity: 0.55;
+    }
+
+    .portfolio-polaroid {
+      min-height: 0;
+      padding: 24px;
+      overflow: visible;
+    }
+
+    .portfolio-polaroid .module-head,
+    .portfolio-polaroid .portfolio-details {
+      position: static;
+      width: auto;
+    }
+
+    .portfolio-polaroid .module-head {
+      padding: 0;
+    }
+
+    .portfolio-polaroid .module-head .label {
+      display: block;
+    }
+
+    .portfolio-polaroid .module-head h2 {
+      font-size: 19px;
+    }
+
+    .portfolio-polaroid .metric-row,
+    .portfolio-polaroid .allocation-note,
+    .portfolio-polaroid .footnote,
+    .portfolio-polaroid .portfolio-empty-copy {
+      display: block;
+    }
+
+    .portfolio-polaroid .metric-row {
+      margin: 0 0 16px;
+    }
+
+    .portfolio-polaroid .metric-label {
+      margin: 0 0 5px;
+      color: var(--muted);
+      font-size: 11px;
+    }
+
+    .portfolio-polaroid .metric {
+      margin: 0;
+      color: var(--foreground);
+      font-size: 28px;
+      font-weight: 650;
+      letter-spacing: -0.025em;
+    }
+
+    .portfolio-polaroid .allocation-pie-svg {
+      display: none;
+    }
+
+    .portfolio-polaroid .allocation-note {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 12px;
+      margin: 0 0 2px;
+      padding: 10px 0;
+      border-top: 1px solid var(--line-light);
+      border-bottom: 1px solid var(--line-light);
+      color: var(--muted);
+      font-size: 10px;
+    }
+
+    .allocation-detail-link {
+      color: var(--green);
+      font-weight: 600;
+    }
+
+    .portfolio-polaroid .holdings {
+      display: grid;
+      gap: 0;
+      border: 0;
+    }
+
+    .portfolio-polaroid .holding,
+    .portfolio-polaroid .cash-detail {
+      display: flex;
+      min-height: 0;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin: 0 !important;
+      padding: 14px 0;
+      border: 0;
+      border-bottom: 1px solid var(--line-light);
+      border-radius: 0;
+      background: transparent;
+      box-shadow: none;
+      transform: none !important;
+    }
+
+    .portfolio-polaroid .holding::before,
+    .portfolio-polaroid .cash-detail::before {
+      display: none;
+    }
+
+    .portfolio-polaroid .holding > div:first-child,
+    .portfolio-polaroid .holding-value {
+      position: static;
+    }
+
+    .portfolio-polaroid .holding > div:first-child strong,
+    .portfolio-polaroid .holding-value strong {
+      font-size: 14px;
+      font-weight: 650;
+    }
+
+    .portfolio-polaroid .holding > div:first-child span,
+    .portfolio-polaroid .holding-value span {
+      display: block;
+      margin-top: 3px;
+      color: var(--muted);
+      font-size: 10px;
+    }
+
+    .portfolio-polaroid .holding-value {
+      flex: 0 0 auto;
+      text-align: right;
+    }
+
+    .portfolio-polaroid .cash-detail {
+      border-bottom: 0;
+    }
+
+    .portfolio-polaroid .footnote {
+      margin-top: 12px;
+    }
+
+    .dashboard > [data-module-key="news"],
+    .dashboard [data-module-key="goals"],
+    .dashboard > [data-module-key="snapshots"],
+    .dashboard > [data-module-key="transactions"],
+    .dashboard [data-module-key="notes"],
+    .dashboard [data-module-key="attention"],
+    .dashboard [data-module-key="market"] {
+      margin: 0;
+      padding: 24px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      background: var(--card);
+      box-shadow: 0 3px 10px rgb(62 59 53 / 0.05);
+    }
+
+    .dashboard .journal-module {
+      min-height: 0;
+      background: var(--card);
+      background-image: none;
+    }
+
+    .dashboard .journal-intro,
+    .dashboard .transaction-empty-copy {
+      max-width: 60ch;
+      margin-top: 0;
+      font-family: var(--sans);
+      font-size: 13px;
+      line-height: 1.7;
+    }
+
+    .dashboard .news-list,
+    .dashboard .watch-list {
+      gap: 8px;
+      margin-top: 0;
+      border: 0;
+    }
+
+    .dashboard .news-card,
+    .dashboard .watch-card,
+    .dashboard .goal-card,
+    .dashboard .journal-entry {
+      margin: 0;
+      padding: 14px;
+      border: 1px solid var(--line-light);
+      border-radius: 8px;
+      background: var(--canvas);
+    }
+
+    .dashboard .news-card {
+      transition: border-color 150ms ease, background-color 150ms ease;
+    }
+
+    .dashboard .news-card:hover {
+      border-color: var(--green);
+      background: var(--green-soft);
+    }
+
+    .dashboard .goal-list {
+      gap: 8px;
+    }
+
+    .dashboard .goal-card {
+      border-top: 1px solid var(--line-light);
+    }
+
+    .dashboard .goal-progress {
+      height: 7px;
+      margin: 14px 0;
+      background: var(--line-light);
+    }
+
+    .dashboard .goal-progress span {
+      background: var(--green);
+    }
+
+    .dashboard .watch-list {
+      display: grid;
+    }
+
+    .dashboard .watch-card {
+      border-bottom: 1px solid var(--line-light);
+    }
+
+    .dashboard .market-row {
+      padding: 14px 0;
+      border-bottom: 1px solid var(--line-light);
+    }
+
+    .dashboard .journal-list {
+      display: grid;
+      gap: 8px;
+    }
+
+    .dashboard .snapshot-module svg {
+      max-width: 100%;
+    }
+
+    .dashboard.is-route-page {
+      display: block;
+      min-height: 0;
+      padding: 0;
+    }
+
+    .dashboard.is-route-page [data-module-key] {
+      width: 100%;
+      min-height: 0;
+      margin: 0;
+      padding: 24px;
+      grid-area: auto !important;
+    }
+
+    @media (max-width: 900px) {
+      .shell {
+        grid-template-columns: 196px minmax(0, 1fr);
+      }
+
+      .content {
+        padding: 28px 24px 42px;
+      }
+
+      .page-head h1 {
+        font-size: 26px;
+      }
+
+      .dashboard {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-areas: "summary" "portfolio" "notes";
+      }
+
+      .dashboard > [data-module-key="summary"],
+      .dashboard [data-module-key="portfolio"],
+      .dashboard [data-module-key="notes"] {
+        grid-column: auto;
+      }
+
+      .dashboard.is-layout-editing [data-module-key] {
+        grid-column: auto;
+      }
+    }
+
+    @media (max-width: 720px) {
+      body {
+        padding: 0;
+      }
+
+      .shell {
+        display: block;
+        width: 100%;
+        min-height: 100vh;
+        overflow: visible;
+        border: 0;
+        border-radius: 0;
+        box-shadow: none;
+      }
+
+      .sidebar {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        display: block;
+        min-height: 0;
+        padding: 14px 14px 10px;
+        border-right: 0;
+        border-bottom: 1px solid var(--border);
+      }
+
+      .brand {
+        justify-content: flex-start;
+      }
+
+      .brand-name {
+        max-width: none;
+        font-size: 14px;
+      }
+
+      .brand-caption {
+        display: block;
+      }
+
+      .sidebar-note,
+      .nav-label,
+      .sidebar-footer {
+        display: none;
+      }
+
+      .nav {
+        display: flex;
+        width: 100%;
+        flex-direction: row;
+        gap: 6px;
+        margin-top: 12px;
+        overflow-x: auto;
+        padding-bottom: 2px;
+        scrollbar-width: none;
+      }
+
+      .nav::-webkit-scrollbar {
+        display: none;
+      }
+
+      .nav-link,
+      .nav-link:nth-child(n) {
+        width: auto;
+        min-height: 34px;
+        flex: 0 0 auto;
+        justify-content: center;
+        padding: 7px 10px;
+        border-color: transparent;
+        border-radius: 7px;
+        font-size: 11px;
+      }
+
+      .nav-link::before {
+        display: none;
+      }
+
+      .content {
+        padding: 22px 14px 60px;
+      }
+
+      .page-head {
+        display: block;
+        margin-bottom: 16px;
+      }
+
+      .page-head h1 {
+        max-width: 24ch;
+        font-size: 24px;
+      }
+
+      .page-description {
+        font-size: 12px;
+      }
+
+      .head-meta {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-top: 14px;
+        text-align: left;
+      }
+
+      .auth-bar {
+        align-items: stretch;
+        flex-direction: column;
+      }
+
+      .auth-button {
+        width: 100%;
+      }
+
+      .layout-editor-bar {
+        align-items: flex-start;
+        flex-direction: column;
+      }
+
+      .dashboard {
+        gap: 12px;
+      }
+
+      .dashboard .module,
+      .dashboard .summary,
+      .dashboard .ui-card,
+      .dashboard > [data-module-key="news"],
+      .dashboard [data-module-key="goals"],
+      .dashboard > [data-module-key="snapshots"],
+      .dashboard > [data-module-key="transactions"],
+      .dashboard [data-module-key="notes"],
+      .dashboard [data-module-key="attention"],
+      .dashboard [data-module-key="market"] {
+        padding: 18px;
+      }
+
+      .module-head {
+        flex-wrap: wrap;
+        margin-bottom: 16px;
+      }
+
+      .summary-meta {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+
+      .summary-meta .meta-cell:last-child {
+        grid-column: 1 / -1;
+      }
+
+      .portfolio-polaroid .holding,
+      .portfolio-polaroid .cash-detail {
+        flex-wrap: wrap;
+      }
+
+      .portfolio-polaroid .holding-value {
+        margin-left: auto;
+      }
+
+      .dashboard.is-route-page [data-module-key] {
+        padding: 18px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .ui-button,
+      .portfolio-button,
+      .dashboard .news-card {
+        transition: none;
+      }
+
+      .dashboard .module,
+      .dashboard .summary,
+      .dashboard .ui-card,
+      .portfolio-polaroid .holding,
+      .portfolio-polaroid .cash-detail {
+        transform: none !important;
       }
     }
 </style>

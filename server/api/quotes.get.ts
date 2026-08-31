@@ -1,5 +1,9 @@
-import { createError, getQuery } from 'h3'
-import { fetchMarketQuotes } from '../utils/quotes'
+import { createError, getQuery, getRequestIP, setResponseHeader } from 'h3'
+import { fetchMarketQuotes, hasCompleteQuoteData } from '../utils/quotes'
+import { createRateLimiter } from '../utils/rate-limit'
+
+// ponytail: process-local protection fits this personal MVP; use shared storage before multi-instance deployment.
+const quoteRateLimiter = createRateLimiter({ maxRequests: 30, windowMs: 60_000 })
 
 function parseSymbols(value: unknown): Array<{ market: 'TW' | 'US'; symbol: string }> {
   if (typeof value !== 'string') return []
@@ -22,6 +26,14 @@ function parseSymbols(value: unknown): Array<{ market: 'TW' | 'US'; symbol: stri
 
 export default defineEventHandler(async (event) => {
   const config = useRuntimeConfig(event)
+  const rateLimit = quoteRateLimiter.check(getRequestIP(event) ?? 'unknown')
+  if (!rateLimit.allowed) {
+    setResponseHeader(event, 'Retry-After', String(rateLimit.retryAfterSeconds))
+    throw createError({
+      statusCode: 429,
+      statusMessage: '行情請求過於頻繁，請稍後再試',
+    })
+  }
 
   const symbols = parseSymbols(getQuery(event).symbols)
   if (symbols.length === 0) {
@@ -38,23 +50,19 @@ export default defineEventHandler(async (event) => {
     fredApiKey: config.fredApiKey,
   })
 
+  const completeResults = results.filter(hasCompleteQuoteData)
+
   return {
     prices: Object.fromEntries(
-      results
-        .filter((result): result is { key: string; price: number } => result.price !== null)
-        .map((result) => [result.key, result.price]),
+      completeResults.map((result) => [result.key, result.price]),
     ),
     dataDates: Object.fromEntries(
-      results
-        .filter((result): result is { key: string; price: number; dataDate: string; source?: string } => result.price !== null && result.dataDate !== null)
-        .map((result) => [result.key, result.dataDate]),
+      completeResults.map((result) => [result.key, result.dataDate]),
     ),
     sources: Object.fromEntries(
-      results
-        .filter((result): result is { key: string; price: number; dataDate: string | null; source: string } => result.price !== null && Boolean(result.source))
-        .map((result) => [result.key, result.source]),
+      completeResults.map((result) => [result.key, result.source]),
     ),
-    failed: results.filter((result) => result.price === null).map((result) => result.key),
+    failed: results.filter((result) => !hasCompleteQuoteData(result)).map((result) => result.key),
     fetchedAt: new Date().toISOString(),
   }
 })

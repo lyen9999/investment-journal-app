@@ -20,13 +20,22 @@ import {
 } from '../app/utils/watch-conditions.ts'
 import { parseAssetSnapshotRow } from '../app/utils/asset-snapshots.ts'
 import { selectQuoteSources } from '../app/utils/market-sources.ts'
-import { parseDataDate, parsePrice } from '../server/utils/quotes.ts'
+import { parseDataDate, parsePrice, hasCompleteQuoteData } from '../server/utils/quotes.ts'
+import { createRateLimiter } from '../server/utils/rate-limit.ts'
 
 assert.equal(parseDataDate('2026/08/27'), '2026-08-27')
 assert.equal(parseDataDate('1150827'), '2026-08-27')
 assert.equal(parsePrice('1,234.50'), 1234.5)
 assert.equal(parsePrice('--'), null)
 assert.deepEqual(selectQuoteSources({ 'TW:2330': 'Fugle', 'US:VIXCLS': 'FRED' }, ['TW:2330']), { 'TW:2330': 'Fugle' })
+assert.equal(hasCompleteQuoteData({ key: 'TW:2330', price: 1_000, dataDate: '2026-08-27', source: 'Fugle' }), true)
+assert.equal(hasCompleteQuoteData({ key: 'TW:2330', price: 1_000, dataDate: null, source: 'Fugle' }), false)
+
+const rateLimiter = createRateLimiter({ maxRequests: 2, windowMs: 1_000 })
+assert.equal(rateLimiter.check('test-client', 10_000).allowed, true)
+assert.equal(rateLimiter.check('test-client', 10_001).allowed, true)
+assert.equal(rateLimiter.check('test-client', 10_002).allowed, false)
+assert.equal(rateLimiter.check('test-client', 11_000).allowed, true)
 
 let portfolio = emptyPortfolio({ TWD: 10_000 })
 
