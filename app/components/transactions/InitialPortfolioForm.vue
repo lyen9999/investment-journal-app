@@ -1,14 +1,20 @@
 <script setup lang="ts">
-import { reactive } from 'vue'
+import { reactive, watch } from 'vue'
 import type { Holding, PortfolioState } from '../../utils/portfolio'
 
-defineProps<{
+const props = withDefaults(defineProps<{
   saving: boolean
   error: string
-}>()
+  initialState?: PortfolioState | null
+  editing?: boolean
+}>(), {
+  initialState: null,
+  editing: false,
+})
 
 const emit = defineEmits<{
   save: [state: PortfolioState]
+  cancel: []
 }>()
 
 const form = reactive({
@@ -24,6 +30,20 @@ const form = reactive({
 })
 
 let nextHoldingId = 0
+
+function resetForm(state: PortfolioState | null): void {
+  form.twd = state ? String(state.cash.TWD) : ''
+  form.usd = state ? String(state.cash.USD) : ''
+  form.holdings = state
+    ? state.holdings.map((holding) => ({
+        id: nextHoldingId++,
+        market: holding.market,
+        symbol: holding.symbol,
+        quantity: String(holding.quantity),
+        averageCost: String(holding.averageCost),
+      }))
+    : []
+}
 
 function addHolding(): void {
   form.holdings.push({ id: nextHoldingId++, market: 'TW', symbol: '', quantity: '', averageCost: '' })
@@ -45,11 +65,17 @@ function submit(): void {
     })),
   })
 }
+
+watch(
+  [() => props.initialState, () => props.editing],
+  () => resetForm(props.initialState),
+  { immediate: true },
+)
 </script>
 
 <template>
   <form class="initial-portfolio-form" @submit.prevent="submit">
-    <p>先填寫最早一筆交易前的資產。這只需要設定一次，之後所有交易都會從這裡重新計算。</p>
+    <p>{{ props.editing ? '修正最早一筆交易前的資產；保存後，系統會用新的起算資產重新計算有效交易。' : '填寫最早一筆交易前的資產，之後所有交易都會從這裡重新計算。' }}</p>
     <div class="initial-cash-fields">
       <div class="trade-field"><label for="initial-twd">起始台幣現金</label><input id="initial-twd" v-model="form.twd" type="number" min="0" step="0.01" placeholder="例如 500000"></div>
       <div class="trade-field"><label for="initial-usd">起始美元現金</label><input id="initial-usd" v-model="form.usd" type="number" min="0" step="0.01" placeholder="例如 1000"></div>
@@ -63,6 +89,9 @@ function submit(): void {
       <button class="transaction-delete-button" type="button" @click="removeHolding(index)">移除</button>
     </div>
     <p v-if="error" class="form-message form-message-error" role="alert">{{ error }}</p>
-    <button class="portfolio-button trade-submit" type="submit" :disabled="saving">{{ saving ? '設定中…' : '確認起始資產' }}</button>
+    <div class="trade-form-actions">
+      <button class="portfolio-button trade-submit" type="submit" :disabled="saving">{{ saving ? '保存中…' : props.editing ? '保存起算資產' : '確認起始資產' }}</button>
+      <button v-if="props.editing" class="journal-cancel-button" type="button" :disabled="saving" @click="emit('cancel')">取消</button>
+    </div>
   </form>
 </template>

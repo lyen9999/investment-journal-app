@@ -19,17 +19,110 @@ import {
   type WatchConditionState,
 } from '../app/utils/watch-conditions.ts'
 import { parseAssetSnapshotRow } from '../app/utils/asset-snapshots.ts'
+import { parseExchangeRateData } from '../app/utils/exchange-rate.ts'
 import { selectQuoteSources } from '../app/utils/market-sources.ts'
 import { parseDataDate, parsePrice, hasCompleteQuoteData } from '../server/utils/quotes.ts'
 import { createRateLimiter } from '../server/utils/rate-limit.ts'
+import {
+  isCompleteMarketSnapshot,
+  mergeMarketSnapshot,
+  toMarketBackgroundData,
+  type MarketSnapshotRow,
+} from '../server/utils/market-background.ts'
+import {
+  buildQuoteMaps,
+  dailyBatchStatus,
+  missingQuoteKeys,
+} from '../server/utils/daily-batch.ts'
 
 assert.equal(parseDataDate('2026/08/27'), '2026-08-27')
 assert.equal(parseDataDate('1150827'), '2026-08-27')
 assert.equal(parsePrice('1,234.50'), 1234.5)
 assert.equal(parsePrice('--'), null)
+assert.deepEqual(
+  parseExchangeRateData({
+    snapshotDate: '2026-09-03',
+    usdToTwd: '31.757562',
+    rateDate: '2026-09-03',
+    source: 'ExchangeRate-API',
+    fetchedAt: '2026-09-03T01:00:00.000Z',
+    warning: '先沿用最近保存的匯率。',
+  }),
+  {
+    snapshotDate: '2026-09-03',
+    usdToTwd: 31.757562,
+    rateDate: '2026-09-03',
+    source: 'ExchangeRate-API',
+    fetchedAt: '2026-09-03T01:00:00.000Z',
+    warning: '先沿用最近保存的匯率。',
+  },
+)
+assert.throws(
+  () => parseExchangeRateData({ usdToTwd: 0, source: 'test' }),
+  /匯率資料格式無效/,
+)
 assert.deepEqual(selectQuoteSources({ 'TW:2330': 'Fugle', 'US:VIXCLS': 'FRED' }, ['TW:2330']), { 'TW:2330': 'Fugle' })
 assert.equal(hasCompleteQuoteData({ key: 'TW:2330', price: 1_000, dataDate: '2026-08-27', source: 'Fugle' }), true)
 assert.equal(hasCompleteQuoteData({ key: 'TW:2330', price: 1_000, dataDate: null, source: 'Fugle' }), false)
+const quoteMaps = buildQuoteMaps([
+  { key: 'TW:2330', price: 1_000, dataDate: '2026-08-27', source: 'Fugle' },
+  { key: 'US:VOO', price: 800, dataDate: null, source: 'Yahoo Finance（yfinance）' },
+])
+assert.deepEqual(quoteMaps.prices, { 'TW:2330': 1_000 })
+assert.deepEqual(missingQuoteKeys({
+  holdings: [
+    { market: 'TW', symbol: '2330', quantity: 1, averageCost: 900, currency: 'TWD' },
+    { market: 'US', symbol: 'VOO', quantity: 1, averageCost: 800, currency: 'USD' },
+  ],
+  cash: { TWD: 0, USD: 0 },
+}, new Map([
+  ['TW:2330', { key: 'TW:2330', price: 1_000, dataDate: '2026-08-27', source: 'Fugle' }],
+  ['US:VOO', { key: 'US:VOO', price: 800, dataDate: null, source: 'Yahoo Finance（yfinance）' }],
+])), ['US:VOO'])
+assert.equal(dailyBatchStatus({ processed: 1, success: 1, partial: 0, failed: 0 }), 'success')
+assert.equal(dailyBatchStatus({ processed: 1, success: 0, partial: 1, failed: 0 }), 'partial')
+assert.equal(dailyBatchStatus({ processed: 1, success: 0, partial: 0, failed: 1 }), 'failed')
+
+const marketSnapshot: MarketSnapshotRow = {
+  snapshot_date: '2026-09-02',
+  fetched_at: '2026-09-02T08:00:00.000Z',
+  taiwan_value: 23_400,
+  taiwan_data_date: '2026-09-01',
+  taiwan_source: 'yahoo',
+  taiwan_status: 'ok',
+  sp500_value: null,
+  sp500_data_date: null,
+  sp500_source: null,
+  sp500_status: 'unavailable',
+  vix_value: 18.2,
+  vix_data_date: '2026-09-01',
+  vix_source: 'fred',
+  vix_status: 'ok',
+}
+const upgradedMarketSnapshot = mergeMarketSnapshot(
+  marketSnapshot,
+  '2026-09-02',
+  {
+    taiwan: { value: 23_450, dataDate: '2026-09-01', source: 'twse' },
+    sp500: { value: 6_450, dataDate: '2026-09-02', source: 'fred' },
+  },
+  '2026-09-02T09:00:00.000Z',
+)
+assert.equal(upgradedMarketSnapshot.row.taiwan_source, 'twse')
+assert.equal(upgradedMarketSnapshot.row.sp500_value, 6_450)
+assert.equal(
+  mergeMarketSnapshot(upgradedMarketSnapshot.row, '2026-09-02', {
+    taiwan: { value: 23_300, dataDate: '2026-08-31', source: 'yahoo' },
+  }, '2026-09-02T10:00:00.000Z').row.taiwan_value,
+  23_450,
+)
+assert.equal(isCompleteMarketSnapshot(upgradedMarketSnapshot.row), true)
+const marketData = toMarketBackgroundData(
+  { ...upgradedMarketSnapshot.row, vix_status: 'ok' },
+  [{ ...marketSnapshot, taiwan_value: 23_300, taiwan_data_date: '2026-08-29' }],
+)
+assert.equal(marketData.indicators.taiwan.source, '臺灣證交所 OpenAPI')
+assert.equal(marketData.indicators.taiwan.change, 150)
 
 const rateLimiter = createRateLimiter({ maxRequests: 2, windowMs: 1_000 })
 assert.equal(rateLimiter.check('test-client', 10_000).allowed, true)
@@ -137,6 +230,35 @@ assert.equal(summary.totalUnrealizedPnl, 800)
 assert.equal(summary.holdings[1]?.marketValue, 220)
 assert.equal(summary.holdings[1]?.displayMarketValue, 6_600)
 assert.equal(summary.holdings[1]?.unrealizedPnl, 20)
+const usdSummary = calculatePortfolioSummary(
+  {
+    holdings: [
+      {
+        market: 'TW',
+        symbol: '2330',
+        quantity: 10,
+        averageCost: 100,
+        currency: 'TWD',
+      },
+      {
+        market: 'US',
+        symbol: 'VOO',
+        quantity: 2,
+        averageCost: 100,
+        currency: 'USD',
+      },
+    ],
+    cash: { TWD: 500, USD: 100 },
+  },
+  {
+    displayCurrency: 'USD',
+    prices: { 'TW:2330': 120, 'US:VOO': 110 },
+    usdToTwd: 30,
+  },
+)
+assert.equal(usdSummary.displayCurrency, 'USD')
+assert.ok(Math.abs(usdSummary.totalValue - 376.6666666666667) < 1e-9)
+assert.equal(usdSummary.holdings[0]?.displayMarketValue, 40)
 assert.throws(
   () =>
     calculatePortfolioSummary(
@@ -175,6 +297,54 @@ assert.throws(
   /找不到要賣出的持股/,
 )
 
+const versionedTransactions: TransactionRecord[] = [
+  {
+    id: 'buy-v1',
+    side: 'buy',
+    market: 'TW',
+    symbol: '2330',
+    quantity: 10,
+    price: 100,
+    currency: 'TWD',
+    occurredAt: '2026-08-19T02:00:00.000Z',
+    createdAt: '2026-08-19T02:00:00.000Z',
+    status: 'superseded',
+    transactionGroupId: 'trade-group-1',
+    version: 1,
+  },
+  {
+    id: 'buy-v2',
+    side: 'buy',
+    market: 'TW',
+    symbol: '2330',
+    quantity: 10,
+    price: 120,
+    currency: 'TWD',
+    occurredAt: '2026-08-19T02:00:00.000Z',
+    createdAt: '2026-08-20T02:00:00.000Z',
+    status: 'active',
+    transactionGroupId: 'trade-group-1',
+    version: 2,
+  },
+  {
+    id: 'sell-voided',
+    side: 'sell',
+    market: 'TW',
+    symbol: '2330',
+    quantity: 5,
+    price: 130,
+    currency: 'TWD',
+    occurredAt: '2026-08-21T02:00:00.000Z',
+    createdAt: '2026-08-21T02:00:00.000Z',
+    status: 'voided',
+    transactionGroupId: 'trade-group-2',
+    version: 1,
+  },
+]
+const versionedPortfolio = replayTrades(initialPortfolio, versionedTransactions)
+assert.equal(versionedPortfolio.cash.TWD, 8_800)
+assert.equal(versionedPortfolio.holdings[0]?.quantity, 10)
+
 assert.deepEqual(parseAssetSnapshotRow({
   id: 'snapshot-1',
   snapshot_date: '2026-08-27',
@@ -187,6 +357,10 @@ assert.deepEqual(parseAssetSnapshotRow({
 }), {
   id: 'snapshot-1',
   snapshotDate: '2026-08-27',
+  baseCurrency: 'TWD',
+  usdToTwd: null,
+  exchangeRateDate: null,
+  exchangeRateSource: null,
   totalValue: 10000.5,
   unrealizedPnl: 350.25,
   stockValue: 8000.5,
@@ -194,6 +368,23 @@ assert.deepEqual(parseAssetSnapshotRow({
   source: 'Fugle 行情＋投資組合計算',
   createdAt: '2026-08-27T01:00:00.000Z',
 })
+
+const snapshotWithRate = parseAssetSnapshotRow({
+  id: 'snapshot-2',
+  snapshot_date: '2026-09-03',
+  base_currency: 'TWD',
+  usd_to_twd: '31.757562',
+  exchange_rate_date: '2026-09-03',
+  exchange_rate_source: 'Frankfurter（ECB）',
+  total_value: 10000,
+  total_unrealized_pnl: null,
+  stock_value: 7000,
+  cash_value: 3000,
+  source: '每日批次',
+  created_at: '2026-09-03T01:00:00.000Z',
+})
+assert.equal(snapshotWithRate.usdToTwd, 31.757562)
+assert.equal(snapshotWithRate.exchangeRateSource, 'Frankfurter（ECB）')
 
 const goal = normalizeGoalDraft({
   name: '  自住房準備金  ',

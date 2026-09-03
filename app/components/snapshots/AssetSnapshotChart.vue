@@ -1,31 +1,41 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, shallowRef } from 'vue'
 import type { AssetSnapshot } from '../../utils/asset-snapshots'
+import { convertAmount, type Currency } from '../../utils/portfolio'
 
 const props = defineProps<{
   snapshots: AssetSnapshot[]
+  displayCurrency: Currency
 }>()
 
-const showDetails = ref(false)
+const showDetails = shallowRef(false)
 
 const orderedSnapshots = computed(() =>
   [...props.snapshots].sort((left, right) => left.snapshotDate.localeCompare(right.snapshotDate)),
 )
 
-const recentFirstSnapshots = computed(() => [...orderedSnapshots.value].reverse())
-const latestSnapshot = computed(() => orderedSnapshots.value.at(-1) ?? null)
-const firstSnapshot = computed(() => orderedSnapshots.value[0] ?? null)
-const hasHistory = computed(() => orderedSnapshots.value.length >= 2)
-const change = computed(() =>
-  hasHistory.value && latestSnapshot.value && firstSnapshot.value
-    ? latestSnapshot.value.totalValue - firstSnapshot.value.totalValue
-    : null,
+const displaySnapshots = computed(() => orderedSnapshots.value.filter((snapshot) =>
+  props.displayCurrency === 'TWD' || snapshot.usdToTwd !== null,
+))
+const recentFirstSnapshots = computed(() => [...displaySnapshots.value].reverse())
+const latestSnapshot = computed(() => displaySnapshots.value.at(-1) ?? null)
+const firstSnapshot = computed(() => displaySnapshots.value[0] ?? null)
+const hasHistory = computed(() => displaySnapshots.value.length >= 2)
+const hasMissingHistoricalRate = computed(() =>
+  props.displayCurrency === 'USD' && displaySnapshots.value.length < orderedSnapshots.value.length,
 )
+const change = computed(() => {
+  const latest = latestSnapshot.value
+  const first = firstSnapshot.value
+  return hasHistory.value && latest && first
+    ? snapshotAmount(latest, latest.totalValue)! - snapshotAmount(first, first.totalValue)!
+    : null
+})
 
 const chartPoints = computed(() => {
   if (!hasHistory.value) return ''
 
-  const values = orderedSnapshots.value.map((snapshot) => snapshot.totalValue)
+  const values = displaySnapshots.value.map((snapshot) => snapshotAmount(snapshot, snapshot.totalValue)!)
   const minimum = Math.min(...values)
   const maximum = Math.max(...values)
   const spread = maximum - minimum || 1
@@ -37,13 +47,34 @@ const chartPoints = computed(() => {
   }).join(' ')
 })
 
+function snapshotAmount(snapshot: AssetSnapshot, value: number): number | null {
+  if (props.displayCurrency === 'TWD') return value
+  if (snapshot.usdToTwd === null) return null
+  return convertAmount(value, 'TWD', props.displayCurrency, snapshot.usdToTwd)
+}
+
 function formatMoney(value: number): string {
-  return `NT$ ${Math.round(value).toLocaleString('en-US')}`
+  return `${props.displayCurrency === 'TWD' ? 'NT$' : 'US$'} ${Math.round(value).toLocaleString('en-US')}`
+}
+
+function formatSnapshotMoney(snapshot: AssetSnapshot, value: number): string {
+  const amount = snapshotAmount(snapshot, value)
+  return amount === null ? '資料未提供' : formatMoney(amount)
 }
 
 function formatSignedMoney(value: number | null): string {
   if (value === null) return '資料未提供'
   return `${value >= 0 ? '+' : '−'}${formatMoney(Math.abs(value))}`
+}
+
+function formatSnapshotSignedMoney(snapshot: AssetSnapshot, value: number | null): string {
+  if (value === null) return '資料未提供'
+  const amount = snapshotAmount(snapshot, value)
+  return amount === null ? '資料未提供' : formatSignedMoney(amount)
+}
+
+function currencyLabel(): string {
+  return props.displayCurrency === 'TWD' ? '台幣' : '美元'
 }
 
 function formatDate(value: string): string {
@@ -69,17 +100,17 @@ function formatDateTime(value: string): string {
       :aria-expanded="showDetails"
       @click="showDetails = !showDetails"
     >
-      <span class="snapshot-toggle-title">查看每日資產明細</span>
+      <span class="snapshot-toggle-title">查看每日資產明細（{{ currencyLabel() }}）</span>
       <span class="snapshot-toggle-hint">點擊圖表或按 Enter 展開</span>
       <span class="snapshot-summary">
         <span class="snapshot-summary-item">
           <span>最新總資產</span>
-          <strong>{{ formatMoney(latestSnapshot.totalValue) }}</strong>
+          <strong>{{ formatSnapshotMoney(latestSnapshot, latestSnapshot.totalValue) }}</strong>
         </span>
         <span class="snapshot-summary-item">
           <span>最新未實現損益</span>
           <strong :class="{ positive: (latestSnapshot.unrealizedPnl ?? 0) > 0, negative: (latestSnapshot.unrealizedPnl ?? 0) < 0 }">
-            {{ formatSignedMoney(latestSnapshot.unrealizedPnl) }}
+            {{ formatSnapshotSignedMoney(latestSnapshot, latestSnapshot.unrealizedPnl) }}
           </strong>
         </span>
         <span class="snapshot-summary-item">
@@ -90,12 +121,13 @@ function formatDateTime(value: string): string {
         </span>
       </span>
       <span v-if="!hasHistory" class="snapshot-empty">目前只有 1 筆資料，至少需要 2 個日期才顯示趨勢線。</span>
+      <span v-if="hasMissingHistoricalRate" class="snapshot-warning">部分舊快照沒有保存匯率，切換為美元時只顯示可換算的日期。</span>
       <svg
-        v-else
+        v-if="hasHistory"
         class="snapshot-line"
         viewBox="0 0 320 140"
         role="img"
-        :aria-label="`最近 ${orderedSnapshots.length} 天資產總額趨勢`"
+        :aria-label="`最近 ${displaySnapshots.length} 天資產總額趨勢`"
       >
         <line x1="12" y1="128" x2="308" y2="128" class="snapshot-axis"></line>
         <polyline :points="chartPoints" class="snapshot-path"></polyline>
@@ -115,19 +147,28 @@ function formatDateTime(value: string): string {
         <dl class="snapshot-detail-values">
           <div>
             <dt>總資產</dt>
-            <dd>{{ formatMoney(snapshot.totalValue) }}</dd>
+            <dd>{{ formatSnapshotMoney(snapshot, snapshot.totalValue) }}</dd>
           </div>
           <div>
             <dt>未實現損益</dt>
             <dd :class="{ positive: (snapshot.unrealizedPnl ?? 0) > 0, negative: (snapshot.unrealizedPnl ?? 0) < 0 }">
-              {{ formatSignedMoney(snapshot.unrealizedPnl) }}
+              {{ formatSnapshotSignedMoney(snapshot, snapshot.unrealizedPnl) }}
             </dd>
           </div>
         </dl>
         <p class="snapshot-source">資料來源：{{ snapshot.source ?? '舊快照未記錄' }}</p>
+        <p class="snapshot-source">
+          <template v-if="snapshot.usdToTwd !== null">
+            匯率：1 USD = {{ snapshot.usdToTwd.toFixed(4) }} TWD（{{ snapshot.exchangeRateDate ?? '日期未記錄' }}；{{ snapshot.exchangeRateSource ?? '來源未記錄' }}）
+          </template>
+          <template v-else>歷史快照未記錄匯率</template>
+        </p>
       </article>
     </div>
   </div>
+  <p v-else-if="snapshots.length > 0" class="snapshot-empty">
+    {{ props.displayCurrency === 'USD' ? '目前的歷史快照沒有可用匯率，切換回台幣即可查看。' : '目前沒有可顯示的資產快照。' }}
+  </p>
   <p v-else class="snapshot-empty">第一筆快照會在登入並完成行情更新後留下。</p>
 </template>
 
@@ -167,6 +208,7 @@ function formatDateTime(value: string): string {
 .snapshot-path { fill: none; stroke: var(--sky); stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
 .snapshot-dates { display: flex; justify-content: space-between; margin-top: 2px; }
 .snapshot-empty { display: block; margin: 16px 0 0; color: var(--muted); font-size: 11px; }
+.snapshot-warning { display: block; margin-top: 8px; color: var(--ochre); font-size: 10px; }
 .snapshot-detail-list { display: grid; gap: 12px; margin-top: 18px; }
 .snapshot-detail { padding-top: 12px; border-top: 1px solid var(--line-light); }
 .snapshot-detail-head { display: flex; justify-content: space-between; gap: 12px; }

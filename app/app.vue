@@ -1,15 +1,19 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, shallowRef, watch } from 'vue'
 import type { User } from '@supabase/supabase-js'
+import AccountPanel from './components/account/AccountPanel.vue'
+import AdminPanel from './components/admin/AdminPanel.vue'
 import GoalForm from './components/goals/GoalForm.vue'
 import GoalList from './components/goals/GoalList.vue'
 import NewsDigest from './components/NewsDigest.vue'
+import MarketBackground from './components/market/MarketBackground.vue'
 import AssetSnapshotChart from './components/snapshots/AssetSnapshotChart.vue'
 import InitialPortfolioForm from './components/transactions/InitialPortfolioForm.vue'
 import TradeForm from './components/transactions/TradeForm.vue'
 import TransactionList from './components/transactions/TransactionList.vue'
 import WatchConditionForm from './components/watch-conditions/WatchConditionForm.vue'
 import WatchConditionList from './components/watch-conditions/WatchConditionList.vue'
+import { useAccountApi } from './composables/useAccountApi'
 import UiBadge from './components/ui/Badge.vue'
 import UiButton from './components/ui/Button.vue'
 import UiCard from './components/ui/Card.vue'
@@ -24,7 +28,9 @@ import {
 import { useInvestmentSupabase } from './utils/supabase'
 import { normalizeGoalDraft, parseGoalRow } from './utils/goals'
 import { parseAssetSnapshotRow } from './utils/asset-snapshots'
+import { parseExchangeRateData, type ExchangeRateData } from './utils/exchange-rate'
 import { selectQuoteSources } from './utils/market-sources'
+import { useMarketBackground } from './composables/useMarketBackground'
 import {
   evaluateWatchCondition,
   normalizeWatchConditionDraft,
@@ -34,6 +40,7 @@ import {
 import type {
   Currency,
   Market,
+  PortfolioSummary,
   PortfolioState,
   Trade,
   TradeDraft,
@@ -42,6 +49,7 @@ import type {
 import type { Goal, GoalDraft } from './utils/goals'
 import type { AssetSnapshot } from './utils/asset-snapshots'
 import type { WatchCondition, WatchConditionDraft } from './utils/watch-conditions'
+import type { AccountSummary } from './utils/account'
 
 interface JournalEntry {
   id: string
@@ -55,6 +63,20 @@ interface TodayConclusion {
   conclusion: string
   details: string[]
   generatedAt: string
+  conclusionDate?: string
+  source?: 'daily_batch' | 'manual' | 'live'
+}
+
+type DailyDataStatusValue = 'pending' | 'success' | 'partial' | 'failed' | 'skipped'
+
+interface DailyDataStatus {
+  statusDate: string
+  overallStatus: Exclude<DailyDataStatusValue, 'skipped'>
+  quoteStatus: DailyDataStatusValue
+  snapshotStatus: DailyDataStatusValue
+  conclusionStatus: DailyDataStatusValue
+  message: string | null
+  updatedAt: string
 }
 
 interface NewsArticle {
@@ -72,6 +94,58 @@ interface NewsSummary {
   disclaimer: string
   translatedTitles: string[]
   generatedAt: string
+}
+
+interface LedgerMutation {
+  state: PortfolioState
+  ledgerVersion: number
+  initialVersion: number
+  trade?: TransactionRecord
+  previousTradeId?: string
+}
+
+function isRecord(value: unknown): value is Record<string, any> {
+  return typeof value === 'object' && value !== null
+}
+
+function mapTransactionRow(trade: Record<string, any>): TransactionRecord {
+  return {
+    id: String(trade.id),
+    side: trade.side,
+    market: trade.market,
+    symbol: String(trade.symbol),
+    quantity: Number(trade.quantity),
+    price: Number(trade.price),
+    currency: trade.currency,
+    occurredAt: String(trade.occurred_at),
+    createdAt: String(trade.created_at),
+    transactionGroupId: String(trade.transaction_group_id ?? trade.id),
+    version: Number(trade.version ?? 1),
+    status: trade.status === 'superseded' || trade.status === 'voided' ? trade.status : 'active',
+    previousVersionId: trade.previous_version_id ?? null,
+    voidedAt: trade.voided_at ?? null,
+    voidReason: trade.void_reason ?? null,
+  }
+}
+
+function parseLedgerMutation(value: unknown): LedgerMutation {
+  if (!isRecord(value) || !isRecord(value.state)) {
+    throw new Error('Supabase 未回傳完整的投資組合結果')
+  }
+
+  const ledgerVersion = Number(value.ledger_version)
+  const initialVersion = Number(value.initial_version)
+  if (!Number.isSafeInteger(ledgerVersion) || !Number.isSafeInteger(initialVersion)) {
+    throw new Error('Supabase 未回傳完整的資料版本')
+  }
+
+  return {
+    state: parsePortfolioState(value.state),
+    ledgerVersion,
+    initialVersion,
+    trade: isRecord(value.trade) ? mapTransactionRow(value.trade) : undefined,
+    previousTradeId: typeof value.previous_trade_id === 'string' ? value.previous_trade_id : undefined,
+  }
 }
 
 const watchConditionSelect = 'id, market, symbol, target_type, condition_type, threshold, enabled, evaluation_state, lifecycle_state, last_value, last_data_date, triggered_at, ended_at, viewed_at, created_at, updated_at'
@@ -194,7 +268,17 @@ const defaultNewsSummary: NewsSummary = {
 }
 
 const supabase = useInvestmentSupabase()
+const accountApi = useAccountApi()
+const {
+  data: marketBackground,
+  loading: marketBackgroundLoading,
+  error: marketBackgroundError,
+  refresh: refreshMarketBackground,
+} = useMarketBackground()
 const currentUser = shallowRef<User | null>(null)
+const accountProfile = shallowRef<AccountSummary | null>(null)
+const accountLoading = shallowRef(false)
+const isAdmin = computed(() => accountProfile.value?.role === 'admin' && accountProfile.value.status === 'active')
 const portfolioId = shallowRef<string | null>(null)
 const authLoading = shallowRef(true)
 const authError = shallowRef('')
@@ -203,16 +287,26 @@ const quoteLoading = shallowRef(false)
 const quoteError = shallowRef('')
 const quoteUpdatedAt = shallowRef('')
 const quoteSources = shallowRef<Record<string, string>>({})
+const displayCurrency = shallowRef<Currency>('TWD')
+const savedDisplayCurrency = shallowRef<Currency>('TWD')
+const exchangeRate = shallowRef<ExchangeRateData | null>(null)
+const exchangeRateLoading = shallowRef(false)
+const exchangeRateError = shallowRef('')
+const displayCurrencySaving = shallowRef(false)
+const displayCurrencyError = shallowRef('')
 const savingTrade = shallowRef(false)
 const settingInitialPortfolio = shallowRef(false)
 const isPreviewPortfolio = shallowRef(true)
 const portfolio = shallowRef<PortfolioState>(demoPortfolio)
 const initialPortfolio = shallowRef<PortfolioState | null>(null)
+const ledgerVersion = shallowRef(0)
+const initialPortfolioVersion = shallowRef(0)
 const marketPrices = shallowRef<Record<string, number>>({ ...demoPrices })
 const transactions = shallowRef<TransactionRecord[]>([])
 const showTradeForm = shallowRef(false)
+const editingInitialPortfolio = shallowRef(false)
 const editingTransactionId = shallowRef<string | null>(null)
-const deletingTransactionId = shallowRef<string | null>(null)
+const processingTransactionId = shallowRef<string | null>(null)
 const tradeError = shallowRef('')
 const tradeSuccess = shallowRef('')
 const journalEntries = shallowRef<JournalEntry[]>([])
@@ -240,6 +334,9 @@ const updatingWatchConditionId = shallowRef<string | null>(null)
 const todayConclusion = shallowRef<TodayConclusion>({ ...defaultTodayConclusion })
 const todayConclusionLoading = shallowRef(false)
 const todayConclusionError = shallowRef('')
+const dailyDataStatus = shallowRef<DailyDataStatus | null>(null)
+const dailyDataStatusLoading = shallowRef(false)
+const dailyDataStatusError = shallowRef('')
 const newsArticles = shallowRef<NewsArticle[]>([])
 const newsSummary = shallowRef<NewsSummary>({ ...defaultNewsSummary })
 const newsLoading = shallowRef(false)
@@ -254,13 +351,13 @@ const journalForm = reactive({
 })
 
 type ModuleKey = 'summary' | 'news' | 'portfolio' | 'goals' | 'snapshots' | 'transactions' | 'notes' | 'attention' | 'market'
-type RouteSection = 'today' | ModuleKey
+type RouteSection = 'today' | ModuleKey | 'account' | 'admin'
 
 const route = useRoute()
 const routeSection = computed<RouteSection>(() => {
   const section = route.path.split('/').filter(Boolean)[0]
-  const validSections: RouteSection[] = ['news', 'portfolio', 'goals', 'snapshots', 'transactions', 'notes', 'attention', 'market']
-  return validSections.includes(section as ModuleKey) ? section as ModuleKey : 'today'
+  const validSections: RouteSection[] = ['news', 'portfolio', 'goals', 'snapshots', 'transactions', 'notes', 'attention', 'market', 'account', 'admin']
+  return validSections.includes(section as RouteSection) ? section as RouteSection : 'today'
 })
 
 const routePageMeta = computed(() => {
@@ -274,6 +371,8 @@ const routePageMeta = computed(() => {
     notes: { kicker: '投資筆記', title: '留一頁給還沒想完的事。', description: '沒有交易也可以寫，觀察本身就是一種累積。' },
     attention: { kicker: '需要留意', title: '把要觀察的條件寫清楚。', description: '提醒自己回來看，不讓短期雜訊替你做決定。' },
     market: { kicker: '市場背景', title: '先讀天氣，再看手上的傘。', description: '用幾個主要指標，補上今天市場的背景。' },
+    account: { kicker: '我的帳號', title: '看清楚自己的登入與使用狀態。', description: '帳號資料只用來確認身分與使用權限。' },
+    admin: { kicker: '管理者', title: '把帳號與系統照顧好。', description: '只處理必要的管理工作，不查看任何人的投資內容。' },
   }
   return pages[routeSection.value]
 })
@@ -468,25 +567,38 @@ watch(() => route.fullPath, async () => {
   void setupScrollTrigger()
 })
 
-const portfolioSummary = computed(() =>
-  calculatePortfolioSummary(portfolio.value, {
-    displayCurrency: 'TWD',
-    prices: marketPrices.value,
-    usdToTwd: 31.6,
-  }),
+const hasForeignCurrency = computed(() =>
+  portfolio.value.cash.USD > 0 || portfolio.value.holdings.some((holding) => holding.currency === 'USD'),
 )
+
+const effectiveUsdToTwd = computed(() => exchangeRate.value?.usdToTwd ?? null)
+
+const portfolioSummary = computed<PortfolioSummary | null>(() => {
+  const usdToTwd = effectiveUsdToTwd.value
+  if ((displayCurrency.value === 'USD' || hasForeignCurrency.value) && usdToTwd === null) return null
+
+  return calculatePortfolioSummary(portfolio.value, {
+    displayCurrency: displayCurrency.value,
+    prices: marketPrices.value,
+    usdToTwd: usdToTwd ?? 1,
+  })
+})
 
 const quoteSourceLabel = computed(() => {
   const sources = [...new Set(Object.values(quoteSources.value))]
   return sources.length > 0 ? sources.join('、') : '多來源行情'
 })
 
+const currentTransactionCount = computed(() =>
+  transactions.value.filter((transaction) => transaction.status !== 'superseded').length,
+)
+
 const transactionCountLabel = computed(() =>
-  transactions.value.length > 0 ? `${transactions.value.length} 筆` : '尚未建立',
+  currentTransactionCount.value > 0 ? `${currentTransactionCount.value} 筆` : '尚未建立',
 )
 
 const editingTransaction = computed(() =>
-  transactions.value.find((transaction) => transaction.id === editingTransactionId.value) ?? null,
+  transactions.value.find((transaction) => transaction.id === editingTransactionId.value && transaction.status !== 'superseded' && transaction.status !== 'voided') ?? null,
 )
 
 const goalCountLabel = computed(() =>
@@ -504,11 +616,26 @@ const editingGoal = computed(() =>
 const formatMoney = (value: number, currency: Currency): string =>
   `${currency === 'TWD' ? 'NT$' : 'US$'} ${Math.round(value).toLocaleString('en-US')}`
 
+const currencyLabel = (currency: Currency): string =>
+  currency === 'TWD' ? '台幣（TWD）' : '美元（USD）'
+
+const formatExchangeRate = (value: number): string => value.toFixed(4)
+
 const formatSignedMoney = (value: number, currency: Currency): string =>
   `${value >= 0 ? '+' : '−'}${formatMoney(Math.abs(value), currency)}`
 
 const formatPercent = (value: number | null): string =>
   value === null ? '—' : `${(value * 100).toFixed(1)}%`
+
+function dailyStatusLabel(status: DailyDataStatusValue): string {
+  return {
+    pending: '處理中',
+    success: '已完成',
+    partial: '部分完成',
+    failed: '失敗',
+    skipped: '未處理',
+  }[status]
+}
 
 const allocationColors = [
   'var(--sky)',
@@ -555,8 +682,10 @@ const allocationSegments = computed(() => {
     path: string
   }> = []
   let start = 0
+  const summary = portfolioSummary.value
+  if (!summary) return segments
 
-  for (const [index, holding] of portfolioSummary.value.holdings.entries()) {
+  for (const [index, holding] of summary.holdings.entries()) {
     const end = start + holding.allocation * 100
     const key = holdingKey(holding.market, holding.symbol)
     if (end > start) {
@@ -571,7 +700,7 @@ const allocationSegments = computed(() => {
     start = end
   }
 
-  const cashEnd = start + (portfolioSummary.value.cashAllocation ?? 0) * 100
+  const cashEnd = start + (summary.cashAllocation ?? 0) * 100
   if (cashEnd > start) {
     segments.push({
       key: 'cash',
@@ -713,10 +842,19 @@ function resetPreviewState(): void {
   isPreviewPortfolio.value = true
   portfolio.value = demoPortfolio
   initialPortfolio.value = null
+  ledgerVersion.value = 0
+  initialPortfolioVersion.value = 0
   marketPrices.value = { ...demoPrices }
+  displayCurrency.value = 'TWD'
+  savedDisplayCurrency.value = 'TWD'
+  exchangeRate.value = null
+  exchangeRateError.value = ''
+  displayCurrencyError.value = ''
   transactions.value = []
+  editingInitialPortfolio.value = false
+  showTradeForm.value = false
   editingTransactionId.value = null
-  deletingTransactionId.value = null
+  processingTransactionId.value = null
   quoteLoading.value = false
   quoteError.value = ''
   quoteUpdatedAt.value = ''
@@ -744,6 +882,9 @@ function resetPreviewState(): void {
   updatingWatchConditionId.value = null
   todayConclusion.value = { ...defaultTodayConclusion }
   todayConclusionError.value = ''
+  dailyDataStatus.value = null
+  dailyDataStatusLoading.value = false
+  dailyDataStatusError.value = ''
   newsArticles.value = []
   newsSummary.value = { ...defaultNewsSummary }
   newsError.value = ''
@@ -831,6 +972,20 @@ async function loadMarketPrices(state: PortfolioState): Promise<void> {
   }
 }
 
+async function loadExchangeRate(): Promise<void> {
+  exchangeRateLoading.value = true
+  exchangeRateError.value = ''
+
+  try {
+    const data = await $fetch<unknown>('/api/exchange-rate')
+    exchangeRate.value = parseExchangeRateData(data)
+  } catch {
+    exchangeRateError.value = '匯率目前無法更新，會保留最後可用資料。'
+  } finally {
+    exchangeRateLoading.value = false
+  }
+}
+
 async function loadJournalEntries(userId: string): Promise<void> {
   if (!supabase) return
 
@@ -910,7 +1065,7 @@ async function loadWatchConditions(userId: string): Promise<void> {
 }
 
 async function loadTodayConclusion(): Promise<void> {
-  if (!currentUser.value) return
+  if (!currentUser.value || !portfolioSummary.value) return
 
   todayConclusionLoading.value = true
   todayConclusionError.value = ''
@@ -925,11 +1080,84 @@ async function loadTodayConclusion(): Promise<void> {
         },
       },
     })
-    todayConclusion.value = data
+    todayConclusion.value = { ...data, source: 'live' }
   } catch {
     todayConclusionError.value = 'AI 今日結論目前無法生成，先顯示資料狀態。'
   } finally {
     todayConclusionLoading.value = false
+  }
+}
+
+async function loadDailyBatchState(userId: string): Promise<void> {
+  if (!supabase) return
+
+  dailyDataStatusLoading.value = true
+  dailyDataStatusError.value = ''
+  const statusDate = todayInTaipei()
+
+  try {
+    const [statusResult, conclusionResult] = await Promise.all([
+      supabase
+        .from('daily_data_status')
+        .select('status_date, overall_status, quote_status, snapshot_status, conclusion_status, message, updated_at')
+        .eq('user_id', userId)
+        .eq('status_date', statusDate)
+        .order('status_date', { ascending: false })
+        .limit(1),
+      supabase
+        .from('daily_ai_conclusions')
+        .select('conclusion_date, conclusion, details, source, generated_at')
+        .eq('user_id', userId)
+        .eq('conclusion_date', statusDate)
+        .order('conclusion_date', { ascending: false })
+        .limit(1),
+    ])
+
+    if (statusResult.error) throw statusResult.error
+    if (conclusionResult.error) throw conclusionResult.error
+
+    const status = statusResult.data?.[0]
+    dailyDataStatus.value = status
+      ? {
+          statusDate: status.status_date,
+          overallStatus: ['pending', 'success', 'partial', 'failed'].includes(status.overall_status)
+            ? status.overall_status as DailyDataStatus['overallStatus']
+            : 'failed',
+          quoteStatus: ['pending', 'success', 'partial', 'failed', 'skipped'].includes(status.quote_status)
+            ? status.quote_status as DailyDataStatusValue
+            : 'failed',
+          snapshotStatus: ['pending', 'success', 'partial', 'failed', 'skipped'].includes(status.snapshot_status)
+            ? status.snapshot_status as DailyDataStatusValue
+            : 'failed',
+          conclusionStatus: ['pending', 'success', 'partial', 'failed', 'skipped'].includes(status.conclusion_status)
+            ? status.conclusion_status as DailyDataStatusValue
+            : 'failed',
+          message: typeof status.message === 'string' ? status.message : null,
+          updatedAt: status.updated_at,
+        }
+      : null
+
+    const saved = conclusionResult.data?.[0]
+    const details = Array.isArray(saved?.details)
+      ? saved.details.filter((detail): detail is string => typeof detail === 'string').slice(0, 4)
+      : []
+    if (saved && typeof saved.conclusion === 'string' && saved.conclusion.trim() && typeof saved.generated_at === 'string') {
+      todayConclusion.value = {
+        conclusion: saved.conclusion,
+        details,
+        generatedAt: saved.generated_at,
+        conclusionDate: typeof saved.conclusion_date === 'string' ? saved.conclusion_date : undefined,
+        source: saved.source === 'daily_batch' ? 'daily_batch' : 'manual',
+      }
+    } else {
+      await loadTodayConclusion()
+    }
+  } catch {
+    dailyDataStatus.value = null
+    dailyDataStatusError.value = '每日批次資料目前無法讀取，先使用即時整理。'
+    await loadTodayConclusion()
+  } finally {
+    dailyDataStatusLoading.value = false
   }
 }
 
@@ -977,7 +1205,7 @@ async function loadAssetSnapshots(userId: string): Promise<void> {
   try {
     const { data, error } = await supabase
       .from('daily_asset_snapshots')
-      .select('id, snapshot_date, total_value, total_unrealized_pnl, stock_value, cash_value, source, created_at')
+      .select('id, snapshot_date, base_currency, usd_to_twd, exchange_rate_date, exchange_rate_source, total_value, total_unrealized_pnl, stock_value, cash_value, source, created_at')
       .eq('user_id', userId)
       .order('snapshot_date', { ascending: false })
       .limit(30)
@@ -997,14 +1225,32 @@ async function captureDailyAssetSnapshot(): Promise<void> {
     snapshotError.value = '行情更新不完整，今天暫不建立資產快照。'
     return
   }
+  const rate = exchangeRate.value
+  if (hasForeignCurrency.value && (!rate || !rate.rateDate)) {
+    snapshotError.value = '匯率尚未取得，今天暫不建立資產快照。'
+    return
+  }
 
-  const summary = portfolioSummary.value
+  const summary = calculatePortfolioSummary(portfolio.value, {
+    displayCurrency: 'TWD',
+    prices: marketPrices.value,
+    usdToTwd: rate?.usdToTwd ?? 1,
+  })
   const round = (value: number) => Math.round(value * 100) / 100
+  const roundRate = (value: number) => Math.round(value * 100_000_000) / 100_000_000
   const { error } = await supabase
     .from('daily_asset_snapshots')
     .insert({
       user_id: currentUser.value.id,
       snapshot_date: todayInTaipei(),
+      base_currency: 'TWD',
+      ...(rate
+        ? {
+            usd_to_twd: roundRate(rate.usdToTwd),
+            exchange_rate_date: rate.rateDate,
+            exchange_rate_source: rate.source,
+          }
+        : {}),
       total_value: round(summary.totalValue),
       total_unrealized_pnl: round(summary.totalUnrealizedPnl),
       stock_value: round(summary.stockValue),
@@ -1026,6 +1272,35 @@ async function refreshDailyAssetSnapshots(userId: string): Promise<void> {
   if (captureError) snapshotError.value = captureError
 }
 
+async function loadAccountProfile(): Promise<boolean> {
+  if (!currentUser.value) {
+    accountProfile.value = null
+    return false
+  }
+
+  accountLoading.value = true
+  try {
+    const profile = await accountApi.getAccount()
+    accountProfile.value = profile
+    if (profile.status !== 'active') {
+      resetPreviewState()
+      authError.value = '此帳號目前已停用，資料仍保留；請聯絡管理者。'
+      return false
+    }
+    return true
+  } catch (error) {
+    accountProfile.value = null
+    authError.value = error instanceof Error ? error.message : '無法確認帳號使用狀態'
+    return false
+  } finally {
+    accountLoading.value = false
+  }
+}
+
+async function handleAuthenticatedSession(userId: string): Promise<void> {
+  if (await loadAccountProfile()) await loadCloudPortfolio(userId)
+}
+
 async function loadCloudPortfolio(userId: string): Promise<void> {
   if (!supabase) return
 
@@ -1035,7 +1310,7 @@ async function loadCloudPortfolio(userId: string): Promise<void> {
   try {
     const { data: cloudPortfolio, error: portfolioError } = await supabase
       .from('portfolios')
-      .select('id, state, initial_state')
+      .select('id, state, initial_state, display_currency, ledger_version, initial_version')
       .eq('user_id', userId)
       .maybeSingle()
 
@@ -1048,6 +1323,10 @@ async function loadCloudPortfolio(userId: string): Promise<void> {
       portfolioId.value = cloudPortfolio.id
       isPreviewPortfolio.value = false
       portfolio.value = loadedPortfolio
+      ledgerVersion.value = Number(cloudPortfolio.ledger_version ?? 0)
+      initialPortfolioVersion.value = Number(cloudPortfolio.initial_version ?? (cloudPortfolio.initial_state ? 1 : 0))
+      displayCurrency.value = cloudPortfolio.display_currency === 'USD' ? 'USD' : 'TWD'
+      savedDisplayCurrency.value = displayCurrency.value
       initialPortfolio.value = cloudPortfolio.initial_state
         ? parsePortfolioState(cloudPortfolio.initial_state)
         : null
@@ -1055,32 +1334,24 @@ async function loadCloudPortfolio(userId: string): Promise<void> {
 
       const { data: cloudTrades, error: tradesError } = await supabase
         .from('trades')
-        .select('id, side, market, symbol, quantity, price, currency, occurred_at, created_at')
+        .select('id, side, market, symbol, quantity, price, currency, occurred_at, created_at, transaction_group_id, version, status, previous_version_id, voided_at, void_reason')
         .eq('portfolio_id', cloudPortfolio.id)
         .order('occurred_at', { ascending: false })
+        .order('created_at', { ascending: false })
 
       if (tradesError) throw tradesError
 
-      transactions.value = (cloudTrades ?? []).map((trade) => ({
-        id: trade.id,
-        side: trade.side,
-        market: trade.market,
-        symbol: trade.symbol,
-        quantity: Number(trade.quantity),
-        price: Number(trade.price),
-        currency: trade.currency,
-        occurredAt: trade.occurred_at,
-        createdAt: trade.created_at,
-      }))
+      transactions.value = sortTransactions((cloudTrades ?? []).map((trade) => mapTransactionRow(trade)))
 
     }
 
+    if (!exchangeRate.value) await loadExchangeRate()
     await loadGoals(userId)
     await loadWatchConditions(userId)
     await loadMarketPrices(portfolio.value)
     await refreshDailyAssetSnapshots(userId)
     await loadJournalEntries(userId)
-    await loadTodayConclusion()
+    await loadDailyBatchState(userId)
     await loadNewsSummary()
   } catch (error) {
     authError.value = error instanceof Error ? error.message : '無法讀取 Supabase 資料'
@@ -1447,8 +1718,7 @@ async function ensureCloudPortfolio(): Promise<string> {
     .from('portfolios')
     .insert({
       user_id: currentUser.value.id,
-      state: initialPortfolio.value,
-      initial_state: initialPortfolio.value,
+      display_currency: displayCurrency.value,
     })
     .select('id')
     .single()
@@ -1460,15 +1730,14 @@ async function ensureCloudPortfolio(): Promise<string> {
 
 async function persistTrade(
   trade: Trade,
-  nextPortfolio: PortfolioState,
   occurredAt: string,
-): Promise<TransactionRecord> {
+): Promise<LedgerMutation> {
   if (!supabase || !currentUser.value) {
     throw new Error('請先使用 Google 登入')
   }
 
   const currentPortfolioId = await ensureCloudPortfolio()
-  const { data, error } = await supabase.rpc('save_trade', {
+  const { data, error } = await supabase.rpc('create_trade_version', {
     p_portfolio_id: currentPortfolioId,
     p_side: trade.side,
     p_market: trade.market,
@@ -1477,19 +1746,48 @@ async function persistTrade(
     p_price: trade.price,
     p_currency: trade.currency,
     p_occurred_at: occurredAt,
-    p_state: nextPortfolio,
+    p_expected_ledger_version: ledgerVersion.value,
   })
 
   if (error) throw error
-  if (!data?.id || !data?.occurred_at || !data?.created_at) {
-    throw new Error('Supabase 未回傳交易紀錄')
+  return parseLedgerMutation(data)
+}
+
+async function saveDisplayCurrency(next: Currency): Promise<void> {
+  if (next !== 'TWD' && next !== 'USD') return
+
+  const previous = savedDisplayCurrency.value
+  displayCurrencyError.value = ''
+  if (next === previous) return
+
+  if ((next === 'USD' || hasForeignCurrency.value) && !effectiveUsdToTwd.value) {
+    displayCurrency.value = previous
+    displayCurrencyError.value = '匯率尚未取得，暫時無法切換顯示幣別。'
+    return
   }
 
-  return {
-    ...trade,
-    id: data.id,
-    occurredAt: data.occurred_at,
-    createdAt: data.created_at,
+  displayCurrency.value = next
+  if (!supabase || !currentUser.value || !portfolioId.value) {
+    savedDisplayCurrency.value = next
+    return
+  }
+
+  displayCurrencySaving.value = true
+  try {
+    const { error } = await supabase
+      .from('portfolios')
+      .update({ display_currency: next })
+      .eq('id', portfolioId.value)
+      .eq('user_id', currentUser.value.id)
+
+    if (error) throw error
+    savedDisplayCurrency.value = next
+    void loadTodayConclusion()
+  } catch {
+    displayCurrency.value = previous
+    displayCurrencyError.value = '顯示幣別無法保存，請稍後再試。'
+  } finally {
+    displayCurrencySaving.value = false
   }
 }
 
@@ -1498,10 +1796,25 @@ function toggleTradeForm(): void {
     tradeError.value = '請先設定起始資產，才能開始建立交易紀錄'
     return
   }
+  editingInitialPortfolio.value = false
   showTradeForm.value = !showTradeForm.value
   editingTransactionId.value = null
   tradeError.value = ''
   tradeSuccess.value = ''
+}
+
+function startInitialPortfolioEdit(): void {
+  if (!initialPortfolio.value) return
+  showTradeForm.value = false
+  editingTransactionId.value = null
+  editingInitialPortfolio.value = true
+  tradeError.value = ''
+  tradeSuccess.value = ''
+}
+
+function cancelInitialPortfolioEdit(): void {
+  editingInitialPortfolio.value = false
+  tradeError.value = ''
 }
 
 function sortTransactions(records: TransactionRecord[]): TransactionRecord[] {
@@ -1519,10 +1832,18 @@ function cancelTransactionEdit(): void {
 }
 
 function startTransactionEdit(transaction: TransactionRecord): void {
+  if (transaction.status === 'voided' || transaction.status === 'superseded') return
   tradeError.value = ''
   tradeSuccess.value = ''
+  editingInitialPortfolio.value = false
   editingTransactionId.value = transaction.id
   showTradeForm.value = true
+}
+
+function applyLedgerMutation(mutation: LedgerMutation): void {
+  portfolio.value = mutation.state
+  ledgerVersion.value = mutation.ledgerVersion
+  initialPortfolioVersion.value = mutation.initialVersion
 }
 
 async function saveInitialPortfolio(state: PortfolioState): Promise<void> {
@@ -1537,22 +1858,14 @@ async function saveInitialPortfolio(state: PortfolioState): Promise<void> {
   settingInitialPortfolio.value = true
   try {
     const parsedInitialPortfolio = parsePortfolioState(state)
-    const nextPortfolio = replayTrades(parsedInitialPortfolio, transactions.value)
+    replayTrades(parsedInitialPortfolio, transactions.value)
 
-    if (portfolioId.value) {
-      const { error } = await supabase.rpc('set_initial_portfolio', {
-        p_portfolio_id: portfolioId.value,
-        p_initial_state: parsedInitialPortfolio,
-        p_state: nextPortfolio,
-      })
-      if (error) throw error
-    } else {
+    if (!portfolioId.value) {
       const { data, error } = await supabase
         .from('portfolios')
         .insert({
           user_id: currentUser.value.id,
-          state: nextPortfolio,
-          initial_state: parsedInitialPortfolio,
+          display_currency: displayCurrency.value,
         })
         .select('id')
         .single()
@@ -1560,12 +1873,24 @@ async function saveInitialPortfolio(state: PortfolioState): Promise<void> {
       portfolioId.value = data.id
     }
 
+    const { data, error } = await supabase.rpc('set_portfolio_baseline', {
+      p_portfolio_id: portfolioId.value,
+      p_initial_state: parsedInitialPortfolio,
+      p_expected_ledger_version: ledgerVersion.value,
+    })
+    if (error) throw error
+    const mutation = parseLedgerMutation(data)
+
     initialPortfolio.value = parsedInitialPortfolio
-    portfolio.value = nextPortfolio
+    applyLedgerMutation(mutation)
     isPreviewPortfolio.value = false
-    await loadMarketPrices(nextPortfolio)
+    editingInitialPortfolio.value = false
+    showTradeForm.value = false
+    await loadMarketPrices(mutation.state)
     await refreshDailyAssetSnapshots(currentUser.value.id)
-    tradeSuccess.value = '起始資產已設定，可以開始編輯交易紀錄'
+    tradeSuccess.value = initialPortfolioVersion.value > 1
+      ? '起算資產已修正，投資組合已重新計算'
+      : '起始資產已設定，可以開始編輯交易紀錄'
   } catch (error) {
     tradeError.value = error instanceof Error ? error.message : '起始資產無法保存，請檢查資料'
   } finally {
@@ -1591,22 +1916,29 @@ async function submitTrade(draft: TradeDraft): Promise<void> {
   try {
     if (!initialPortfolio.value) throw new Error('請先設定起始資產')
     const trade = tradeFromDraft(draft)
-    const nextPortfolio = replayTrades(initialPortfolio.value, [
+    replayTrades(initialPortfolio.value, [
       ...transactions.value,
-      { ...trade, id: 'pending-trade', occurredAt: draft.occurredAt, createdAt: new Date().toISOString() },
+      {
+        ...trade,
+        id: 'pending-trade',
+        occurredAt: draft.occurredAt,
+        createdAt: new Date().toISOString(),
+        status: 'active',
+      },
     ])
     const priceKey = holdingKey(trade.market, trade.symbol)
-    const savedTransaction = await persistTrade(trade, nextPortfolio, draft.occurredAt)
+    const mutation = await persistTrade(trade, draft.occurredAt)
+    if (!mutation.trade) throw new Error('Supabase 未回傳交易紀錄')
 
     marketPrices.value = {
       ...marketPrices.value,
       [priceKey]: trade.price,
     }
     isPreviewPortfolio.value = false
-    portfolio.value = nextPortfolio
-    transactions.value = sortTransactions([...transactions.value, savedTransaction])
+    applyLedgerMutation(mutation)
+    transactions.value = sortTransactions([...transactions.value, mutation.trade])
     void (async () => {
-      await loadMarketPrices(nextPortfolio)
+      await loadMarketPrices(mutation.state)
       if (currentUser.value) await refreshDailyAssetSnapshots(currentUser.value.id)
       await loadTodayConclusion()
       await loadNewsSummary()
@@ -1632,15 +1964,28 @@ async function updateTransaction(draft: TradeDraft): Promise<void> {
 
   try {
     const trade = tradeFromDraft(draft)
+    const previousTrade = editingTransaction.value
+    if (!previousTrade) throw new Error('找不到要編輯的有效交易')
     const nextTransactions = transactions.value.map((transaction) =>
       transaction.id === editingTransaction.value?.id
-        ? { ...trade, id: transaction.id, occurredAt: draft.occurredAt }
+        ? { ...transaction, status: 'superseded' as const }
         : transaction,
     )
-    const nextPortfolio = replayTrades(initialPortfolio.value, nextTransactions)
-    const { data, error } = await supabase.rpc('replace_trade', {
+    replayTrades(initialPortfolio.value, [
+      ...nextTransactions,
+      {
+        ...trade,
+        id: 'pending-edit',
+        occurredAt: draft.occurredAt,
+        createdAt: new Date().toISOString(),
+        transactionGroupId: previousTrade.transactionGroupId,
+        version: (previousTrade.version ?? 1) + 1,
+        status: 'active',
+      },
+    ])
+    const { data, error } = await supabase.rpc('edit_trade_version', {
       p_portfolio_id: portfolioId.value,
-      p_trade_id: editingTransaction.value.id,
+      p_trade_id: previousTrade.id,
       p_side: trade.side,
       p_market: trade.market,
       p_symbol: trade.symbol,
@@ -1648,17 +1993,23 @@ async function updateTransaction(draft: TradeDraft): Promise<void> {
       p_price: trade.price,
       p_currency: trade.currency,
       p_occurred_at: draft.occurredAt,
-      p_state: nextPortfolio,
+      p_expected_ledger_version: ledgerVersion.value,
     })
     if (error) throw error
-    if (!data?.occurred_at) throw new Error('Supabase 未回傳更新後的交易紀錄')
+    const mutation = parseLedgerMutation(data)
+    if (!mutation.trade) throw new Error('Supabase 未回傳更新後的交易紀錄')
 
-    portfolio.value = nextPortfolio
-    transactions.value = sortTransactions(nextTransactions)
+    applyLedgerMutation(mutation)
+    transactions.value = sortTransactions([
+      ...transactions.value.map((transaction) => transaction.id === (mutation.previousTradeId ?? previousTrade.id)
+        ? { ...transaction, status: 'superseded' as const }
+        : transaction),
+      mutation.trade,
+    ])
     marketPrices.value = { ...marketPrices.value, [holdingKey(trade.market, trade.symbol)]: trade.price }
     cancelTransactionEdit()
     tradeSuccess.value = '交易紀錄已更新，投資組合已重新計算'
-    void loadMarketPrices(nextPortfolio)
+    void loadMarketPrices(mutation.state)
   } catch (error) {
     tradeError.value = error instanceof Error ? error.message : '交易紀錄無法更新'
   } finally {
@@ -1666,36 +2017,89 @@ async function updateTransaction(draft: TradeDraft): Promise<void> {
   }
 }
 
-async function deleteTransaction(transaction: TransactionRecord): Promise<void> {
+async function voidTransaction(transaction: TransactionRecord): Promise<void> {
   if (!supabase || !currentUser.value || !portfolioId.value || !initialPortfolio.value) {
     tradeError.value = '請先使用 Google 登入並設定起始資產'
     return
   }
-  if (!window.confirm(`確定要永久刪除 ${transaction.symbol} 的這筆交易嗎？刪除後無法復原。`)) return
+  if (transaction.status === 'voided' || transaction.status === 'superseded') return
+  if (!window.confirm(`確定要將 ${transaction.symbol} 的這筆交易作廢嗎？資料會保留，也可以之後恢復。`)) return
 
   tradeError.value = ''
   tradeSuccess.value = ''
-  deletingTransactionId.value = transaction.id
+  processingTransactionId.value = transaction.id
 
   try {
-    const nextTransactions = transactions.value.filter((item) => item.id !== transaction.id)
-    const nextPortfolio = replayTrades(initialPortfolio.value, nextTransactions)
-    const { error } = await supabase.rpc('delete_trade', {
+    const nextTransactions = transactions.value.map((item) => item.id === transaction.id
+      ? { ...item, status: 'voided' as const, voidedAt: new Date().toISOString() }
+      : item)
+    replayTrades(initialPortfolio.value, nextTransactions)
+    const { data, error } = await supabase.rpc('void_trade_version', {
       p_portfolio_id: portfolioId.value,
       p_trade_id: transaction.id,
-      p_state: nextPortfolio,
+      p_expected_ledger_version: ledgerVersion.value,
     })
     if (error) throw error
+    const mutation = parseLedgerMutation(data)
+    if (!mutation.trade) throw new Error('Supabase 未回傳作廢後的交易紀錄')
 
-    portfolio.value = nextPortfolio
-    transactions.value = nextTransactions
+    applyLedgerMutation(mutation)
+    transactions.value = transactions.value.map((item) => item.id === transaction.id ? mutation.trade! : item)
     if (editingTransactionId.value === transaction.id) cancelTransactionEdit()
-    tradeSuccess.value = '交易紀錄已刪除，投資組合已重新計算'
-    void loadMarketPrices(nextPortfolio)
+    tradeSuccess.value = '交易已作廢，投資組合已重新計算'
+    void loadMarketPrices(mutation.state)
   } catch (error) {
-    tradeError.value = error instanceof Error ? error.message : '交易紀錄無法刪除'
+    tradeError.value = error instanceof Error ? error.message : '交易無法作廢'
   } finally {
-    deletingTransactionId.value = null
+    processingTransactionId.value = null
+  }
+}
+
+async function restoreTransaction(transaction: TransactionRecord): Promise<void> {
+  if (!supabase || !currentUser.value || !portfolioId.value || !initialPortfolio.value) {
+    tradeError.value = '請先使用 Google 登入並設定起始資產'
+    return
+  }
+  if (transaction.status !== 'voided') return
+
+  tradeError.value = ''
+  tradeSuccess.value = ''
+  processingTransactionId.value = transaction.id
+
+  try {
+    const restoredTransaction: TransactionRecord = {
+      ...transaction,
+      id: 'pending-restore',
+      createdAt: new Date().toISOString(),
+      status: 'active',
+      version: (transaction.version ?? 1) + 1,
+      previousVersionId: transaction.id,
+      voidedAt: null,
+      voidReason: null,
+    }
+    replayTrades(initialPortfolio.value, [...transactions.value, restoredTransaction])
+    const { data, error } = await supabase.rpc('restore_trade_version', {
+      p_portfolio_id: portfolioId.value,
+      p_trade_id: transaction.id,
+      p_expected_ledger_version: ledgerVersion.value,
+    })
+    if (error) throw error
+    const mutation = parseLedgerMutation(data)
+    if (!mutation.trade) throw new Error('Supabase 未回傳恢復後的交易紀錄')
+
+    applyLedgerMutation(mutation)
+    transactions.value = sortTransactions([
+      ...transactions.value.map((item) => item.id === (mutation.previousTradeId ?? transaction.id)
+        ? { ...item, status: 'superseded' as const }
+        : item),
+      mutation.trade,
+    ])
+    tradeSuccess.value = '交易已恢復為有效版本，投資組合已重新計算'
+    void loadMarketPrices(mutation.state)
+  } catch (error) {
+    tradeError.value = error instanceof Error ? error.message : '交易無法恢復'
+  } finally {
+    processingTransactionId.value = null
   }
 }
 
@@ -1732,6 +2136,7 @@ onMounted(async () => {
   loadModuleOrder()
   await nextTick()
   void setupScrollTrigger()
+  await loadExchangeRate()
 
   if (!supabase) {
     authError.value = '缺少 Supabase 環境變數'
@@ -1742,12 +2147,14 @@ onMounted(async () => {
   const { data: authListener } = supabase.auth.onAuthStateChange((event, session) => {
     currentUser.value = session?.user ?? null
     if (event === 'SIGNED_OUT') {
+      accountProfile.value = null
       resetPreviewState()
+      void loadExchangeRate()
       void loadNewsSummary()
       return
     }
     if (event === 'SIGNED_IN' && session) {
-      window.setTimeout(() => void loadCloudPortfolio(session.user.id), 0)
+      window.setTimeout(() => void handleAuthenticatedSession(session.user.id), 0)
     }
   })
   authSubscription = authListener.subscription
@@ -1757,7 +2164,7 @@ onMounted(async () => {
     if (error) throw error
 
     currentUser.value = data.session?.user ?? null
-    if (data.session) await loadCloudPortfolio(data.session.user.id)
+    if (data.session) await handleAuthenticatedSession(data.session.user.id)
     else await loadNewsSummary()
   } catch (error) {
     authError.value = error instanceof Error ? error.message : '無法確認 Google 登入狀態'
@@ -1798,6 +2205,8 @@ onUnmounted(() => {
         <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'notes' }" to="/notes" :aria-current="routeSection === 'notes' ? 'page' : undefined">投資筆記</NuxtLink>
         <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'transactions' }" to="/transactions" :aria-current="routeSection === 'transactions' ? 'page' : undefined">交易紀錄</NuxtLink>
         <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'market' }" to="/market" :aria-current="routeSection === 'market' ? 'page' : undefined">市場背景</NuxtLink>
+        <NuxtLink v-if="currentUser" class="nav-link" :class="{ 'nav-link-active': routeSection === 'account' }" to="/account" :aria-current="routeSection === 'account' ? 'page' : undefined">我的帳號</NuxtLink>
+        <NuxtLink v-if="currentUser && isAdmin" class="nav-link" :class="{ 'nav-link-active': routeSection === 'admin' }" to="/admin" :aria-current="routeSection === 'admin' ? 'page' : undefined">管理者工作台</NuxtLink>
       </nav>
 
       <div class="sidebar-footer">
@@ -1817,6 +2226,7 @@ onUnmounted(() => {
           <span>{{ routePageMeta.kicker }}</span>
           <strong>{{ todayShortLabel }} · 台北時間</strong>
           <UiButton
+            v-if="routeSection !== 'account' && routeSection !== 'admin'"
             variant="outline"
             size="sm"
             class="layout-edit-button"
@@ -1833,6 +2243,8 @@ onUnmounted(() => {
         <div>
           <p class="auth-label">資料保存</p>
           <strong v-if="authLoading">正在確認登入狀態…</strong>
+          <strong v-else-if="accountLoading">正在確認帳號狀態…</strong>
+          <strong v-else-if="currentUser && accountProfile?.status === 'disabled'">帳號已停用</strong>
           <strong v-else-if="currentUser && dataLoading">已連線 · 正在同步資料…</strong>
           <strong v-else-if="currentUser">已連線 · {{ currentUser.email }}</strong>
           <strong v-else>目前是預覽資料，登入後才能保存交易。</strong>
@@ -1864,6 +2276,14 @@ onUnmounted(() => {
         @mousemove="handleDashboardPointer"
         @mouseleave="resetDashboardPointer"
       >
+        <AccountPanel
+          v-if="routeSection === 'account'"
+          @deleted="signOut"
+        />
+        <AdminPanel
+          v-if="routeSection === 'admin'"
+          :current-user-id="currentUser?.id ?? null"
+        />
         <UiCard
           as="section"
           v-if="routeSection === 'today'"
@@ -1894,7 +2314,9 @@ onUnmounted(() => {
           </div>
           <p v-if="todayConclusionLoading" class="summary-lead">正在整理你的今日資料…</p>
           <p v-else class="summary-lead">{{ todayConclusion.conclusion }}</p>
-          <p v-if="todayConclusionError" class="summary-note summary-warning" role="status">{{ todayConclusionError }}</p>
+          <p v-if="dailyDataStatusError" class="summary-note summary-warning" role="status">{{ dailyDataStatusError }}</p>
+          <p v-else-if="dailyDataStatus?.message" class="summary-note summary-warning" role="status">{{ dailyDataStatus.message }}</p>
+          <p v-else-if="todayConclusionError" class="summary-note summary-warning" role="status">{{ todayConclusionError }}</p>
           <p v-else class="summary-note">這裡只整理已更新的資料，不代表買賣建議。</p>
           <details v-if="todayConclusion.details.length > 0" class="summary-details">
             <summary>展開整理細節</summary>
@@ -1906,6 +2328,8 @@ onUnmounted(() => {
             <div class="meta-cell"><span>生成時間</span><strong>{{ todayConclusion.generatedAt ? formatTransactionDate(todayConclusion.generatedAt) : '尚未生成' }}</strong></div>
             <div class="meta-cell"><span>使用資料</span><strong>{{ quoteUpdatedAt ? `行情 ${formatTransactionDate(quoteUpdatedAt)}` : '目前投資組合資料' }}</strong></div>
             <div class="meta-cell"><span>摘要狀態</span><strong :class="{ good: !todayConclusionError && !todayConclusionLoading && Boolean(todayConclusion.generatedAt) }">{{ todayConclusionLoading ? '生成中' : todayConclusionError ? '待處理' : todayConclusion.generatedAt ? '資料完整' : '等待登入' }}</strong></div>
+            <div class="meta-cell"><span>每日批次</span><strong :class="{ good: dailyDataStatus?.overallStatus === 'success' }">{{ dailyDataStatusLoading ? '讀取中' : dailyDataStatus ? `${dailyStatusLabel(dailyDataStatus.overallStatus)} · ${formatJournalDate(dailyDataStatus.statusDate)}` : '尚未執行' }}</strong></div>
+            <div class="meta-cell"><span>結論來源</span><strong>{{ todayConclusion.source === 'daily_batch' ? '每日批次' : todayConclusion.source === 'live' ? '即時整理' : '尚未生成' }}</strong></div>
           </div>
         </UiCard>
 
@@ -1960,13 +2384,38 @@ onUnmounted(() => {
               </div>
               <div class="portfolio-actions">
                 <NuxtLink class="portfolio-button" to="/transactions">交易紀錄</NuxtLink>
+                <label class="currency-setting" for="display-currency">
+                  <span>總額顯示</span>
+                  <select
+                    id="display-currency"
+                    v-model="displayCurrency"
+                    :disabled="dataLoading || displayCurrencySaving"
+                    @change="saveDisplayCurrency(displayCurrency)"
+                  >
+                    <option value="TWD">台幣 TWD</option>
+                    <option value="USD">美元 USD</option>
+                  </select>
+                </label>
                 <span class="tag">{{ dataLoading ? '同步中…' : isPreviewPortfolio ? '示範資料' : '雲端資料' }}</span>
               </div>
             </div>
 
+            <div class="portfolio-rate" role="status">
+              <template v-if="exchangeRate && effectiveUsdToTwd">
+                <span>匯率 1 USD = {{ formatExchangeRate(effectiveUsdToTwd) }} TWD</span>
+                <span v-if="exchangeRate.rateDate">資料日 {{ exchangeRate.rateDate.replaceAll('-', '.') }}</span>
+                <span>來源：{{ exchangeRate.source }}</span>
+              </template>
+              <span v-else>匯率尚未取得，暫時無法換算跨市場資產。</span>
+              <span v-if="exchangeRate && exchangeRate.warning" class="portfolio-rate-warning">{{ exchangeRate.warning }}</span>
+            </div>
+            <p v-if="exchangeRateError" class="data-warning" role="status">{{ exchangeRateError }}</p>
+            <p v-if="displayCurrencyError" class="form-message form-message-error" role="alert">{{ displayCurrencyError }}</p>
+
             <p v-if="dataLoading" class="data-status" role="status">正在讀取你的雲端投資資料…</p>
 
             <template v-else>
+            <template v-if="portfolioSummary">
             <div class="metric-row">
               <div>
                 <p class="metric-label">投資組合總額</p>
@@ -2038,7 +2487,9 @@ onUnmounted(() => {
                 </div>
               </div>
             </div>
-            <p class="footnote">個別持股以原始幣別顯示；總額與配置以台幣換算。</p>
+            <p class="footnote">個別持股以原始幣別顯示；總額與配置以{{ currencyLabel(portfolioSummary.displayCurrency) }}換算。</p>
+            </template>
+            <p v-else class="data-status" role="status">匯率尚未取得，暫時無法換算投資組合總額；取得匯率後會自動更新。</p>
             </template>
             <p v-if="quoteLoading" class="data-status" role="status">正在更新最新價格…</p>
             <p v-else-if="quoteError" class="data-warning" role="status">{{ quoteError }}</p>
@@ -2133,9 +2584,9 @@ onUnmounted(() => {
             <span class="tag">最近 30 天</span>
           </div>
           <p v-if="snapshotLoading" class="data-status" role="status">正在讀取資產快照…</p>
-          <AssetSnapshotChart v-else :snapshots="assetSnapshots" />
+          <AssetSnapshotChart v-else :snapshots="assetSnapshots" :display-currency="displayCurrency" />
           <p v-if="snapshotError" class="form-message form-message-error" role="alert">{{ snapshotError }}</p>
-          <p class="footnote">登入並完成行情更新後，每天只保存一次當下的總資產、股票市值與現金。</p>
+          <p class="footnote">登入並完成行情更新後，每天只保存一次 TWD 基準值與當日匯率；切換顯示幣別不會重寫歷史資料。</p>
         </section>
 
         <section
@@ -2172,11 +2623,21 @@ onUnmounted(() => {
             </div>
           </div>
 
+          <div v-if="currentUser && initialPortfolio && !editingInitialPortfolio" class="initial-portfolio-summary">
+            <div>
+              <strong>起算資產已設定 · 第 {{ initialPortfolioVersion }} 版</strong>
+              <span>目前的有效交易會從這個基準重新計算。</span>
+            </div>
+            <button class="transaction-edit-button" type="button" @click="startInitialPortfolioEdit">編輯起算資產</button>
+          </div>
           <InitialPortfolioForm
-            v-if="currentUser && !initialPortfolio"
+            v-if="currentUser && (!initialPortfolio || editingInitialPortfolio)"
             :saving="settingInitialPortfolio"
             :error="tradeError"
+            :initial-state="initialPortfolio"
+            :editing="Boolean(initialPortfolio)"
             @save="saveInitialPortfolio"
+            @cancel="cancelInitialPortfolioEdit"
           />
           <TradeForm
             v-else-if="showTradeForm"
@@ -2191,13 +2652,14 @@ onUnmounted(() => {
 
           <TransactionList
             :transactions="transactions"
-            :deleting-id="deletingTransactionId"
+            :processing-id="processingTransactionId"
             :editable="Boolean(currentUser && initialPortfolio)"
             @edit="startTransactionEdit"
-            @delete="deleteTransaction"
+            @void="voidTransaction"
+            @restore="restoreTransaction"
           />
-          <p v-if="transactions.length === 0" class="transaction-empty-copy">{{ isPreviewPortfolio ? '目前顯示示範資料；登入後新增交易即可開始建立自己的紀錄。' : '目前還沒有交易紀錄，之後新增的買入或賣出會顯示在這裡。' }}</p>
-          <p class="footnote">{{ currentUser && !isPreviewPortfolio ? '交易資料已保存到你的雲端帳戶。' : '沒有交易也沒關係，有交易時再記錄即可。' }}</p>
+          <p v-if="currentTransactionCount === 0" class="transaction-empty-copy">{{ isPreviewPortfolio ? '目前顯示示範資料；登入後新增交易即可開始建立自己的紀錄。' : '目前還沒有交易紀錄，之後新增的買入或賣出會顯示在這裡。' }}</p>
+          <p class="footnote">{{ currentUser && !isPreviewPortfolio ? '交易資料已保存到你的雲端帳戶；編輯會保留舊版本，作廢不會刪除紀錄。' : '沒有交易也沒關係，有交易時再記錄即可。' }}</p>
         </section>
 
         <section
@@ -2347,6 +2809,7 @@ onUnmounted(() => {
             :tabindex="isLayoutEditing ? 0 : -1"
             :aria-grabbed="draggedModule === 'market'"
             aria-labelledby="market-title"
+            :aria-busy="marketBackgroundLoading"
             @dragstart="handleModuleDragStart('market', $event)"
             @dragover="handleModuleDragOver('market', $event)"
             @drop="handleModuleDrop('market', $event)"
@@ -2364,24 +2827,12 @@ onUnmounted(() => {
               <span class="tag">台股／美股</span>
             </div>
 
-            <div class="list">
-              <div class="market-row">
-                <div class="market-name"><strong>台灣加權指數</strong><span>2026.08.17 · TWSE</span></div>
-                <div class="market-value"><strong>23,412.16</strong><span>+0.42%</span></div>
-              </div>
-              <div class="market-row">
-                <div class="market-name"><strong>S&amp;P 500</strong><span>2026.08.15 · S&amp;P DJI</span></div>
-                <div class="market-value"><strong>6,431.37</strong><span>−0.18%</span></div>
-              </div>
-              <div class="market-row">
-                <div class="market-name"><strong>市場緊張程度</strong><span>2026.08.15 · Cboe</span></div>
-                <div class="market-value"><strong>VIX 18.4</strong><span>中性區間</span></div>
-              </div>
-              <div class="market-row">
-                <div class="market-name"><strong>市場參與廣度</strong><span>2026.08.15 · S&amp;P 500</span></div>
-                <div class="market-value"><strong>上漲 54%</strong><span>下跌 46%</span></div>
-              </div>
-            </div>
+            <MarketBackground
+              :data="marketBackground"
+              :loading="marketBackgroundLoading"
+              :error="marketBackgroundError"
+              @refresh="refreshMarketBackground"
+            />
             <p class="footnote">市場背景提供指標與日期，不合併成單一市場分數。</p>
           </section>
         </div>
@@ -3126,6 +3577,31 @@ onUnmounted(() => {
       font-size: 11px;
     }
 
+    .initial-portfolio-summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      margin-top: 21px;
+      padding: 14px 0 0;
+      border-top: 1px solid var(--line-light);
+    }
+
+    .initial-portfolio-summary > div {
+      display: grid;
+      gap: 4px;
+    }
+
+    .initial-portfolio-summary strong {
+      font-size: 11px;
+      font-weight: 650;
+    }
+
+    .initial-portfolio-summary span {
+      color: var(--quiet);
+      font-size: 10px;
+    }
+
     .initial-cash-fields,
     .initial-holding-row {
       display: grid;
@@ -3209,13 +3685,46 @@ onUnmounted(() => {
       border-top: 1px solid var(--line-light);
     }
 
+    .transaction-filter {
+      display: flex;
+      gap: 10px;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--line-light);
+    }
+
+    .transaction-filter button {
+      border: 0;
+      padding: 3px 0;
+      color: var(--quiet);
+      background: transparent;
+      cursor: pointer;
+      font: inherit;
+      font-size: 9px;
+    }
+
+    .transaction-filter button:focus-visible {
+      outline: 2px solid var(--green);
+      outline-offset: 3px;
+    }
+
+    .transaction-filter-active {
+      color: var(--green) !important;
+      text-decoration: underline;
+      text-underline-offset: 3px;
+    }
+
     .transaction-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 16px;
+      flex-wrap: wrap;
       padding: 13px 0;
       border-bottom: 1px solid var(--line-light);
+    }
+
+    .transaction-row-voided {
+      opacity: 0.62;
     }
 
     .transaction-copy {
@@ -3226,6 +3735,13 @@ onUnmounted(() => {
     .transaction-copy strong {
       font-size: 11px;
       font-weight: 650;
+    }
+
+    .transaction-status {
+      margin-left: 5px;
+      color: var(--terracotta);
+      font-size: 9px;
+      font-weight: 500;
     }
 
     .transaction-copy span,
@@ -3267,6 +3783,35 @@ onUnmounted(() => {
     .transaction-delete-button:disabled {
       cursor: not-allowed;
       opacity: 0.55;
+    }
+
+    .transaction-history {
+      flex-basis: 100%;
+      margin-top: 2px;
+      color: var(--muted);
+      font-size: 10px;
+    }
+
+    .transaction-history summary {
+      cursor: pointer;
+      color: var(--green);
+    }
+
+    .transaction-history-list {
+      display: grid;
+      gap: 5px;
+      margin-top: 8px;
+      padding-left: 12px;
+      border-left: 1px solid var(--line-light);
+    }
+
+    .transaction-history-item {
+      display: flex;
+      justify-content: space-between;
+      gap: 10px;
+      color: var(--quiet);
+      font-family: var(--mono);
+      font-size: 9px;
     }
 
     .journal-module {
@@ -3451,59 +3996,6 @@ onUnmounted(() => {
       gap: 16px;
     }
 
-    .list {
-      display: grid;
-      margin-top: 21px;
-      border-top: 1px solid var(--line-light);
-    }
-
-    .market-row {
-      display: grid;
-      align-items: start;
-      gap: 10px;
-      padding: 13px 0;
-      border-bottom: 1px solid var(--line-light);
-    }
-
-    .market-name strong {
-      display: block;
-      font-size: 11px;
-      font-weight: 650;
-    }
-
-    .market-row {
-      grid-template-columns: minmax(0, 1fr) auto;
-      align-items: center;
-    }
-
-    .market-name,
-    .market-value {
-      display: grid;
-      gap: 3px;
-    }
-
-    .market-name span {
-      color: var(--quiet);
-      font-family: var(--mono);
-      font-size: 9px;
-    }
-
-    .market-value {
-      text-align: right;
-    }
-
-    .market-value strong {
-      font-family: var(--mono);
-      font-size: 11px;
-      font-weight: 500;
-    }
-
-    .market-value span {
-      color: var(--sky);
-      font-family: var(--mono);
-      font-size: 9px;
-    }
-
     .footnote {
       margin: 14px 0 0;
       color: var(--quiet);
@@ -3571,6 +4063,9 @@ onUnmounted(() => {
       .trade-form { grid-template-columns: 1fr; }
       .initial-holding-row { grid-template-columns: 1fr 1fr; }
       .initial-holding-row .transaction-delete-button { grid-column: 1 / -1; justify-self: start; }
+      .initial-portfolio-summary { align-items: flex-start; flex-direction: column; }
+      .transaction-row { align-items: flex-start; }
+      .transaction-actions { justify-content: flex-start; }
       .journal-form { grid-template-columns: 1fr; }
       .journal-submit,
       .journal-cancel-button { grid-column: auto; }
@@ -3906,8 +4401,7 @@ onUnmounted(() => {
     .allocation-cash-dot { background: var(--ochre); }
     .holding,
     .transaction-row,
-    .journal-entry,
-    .market-row { border-bottom-color: var(--line); }
+    .journal-entry { border-bottom-color: var(--line); }
     .goal-progress { background: var(--line); }
     .goal-progress span { background: var(--green); }
     .progress span { background: var(--green); }
@@ -5454,6 +5948,54 @@ onUnmounted(() => {
       overflow: visible;
     }
 
+    .currency-setting {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      color: var(--muted);
+      font-size: 10px;
+    }
+
+    .currency-setting > span {
+      color: var(--quiet);
+    }
+
+    .currency-setting select {
+      min-height: 32px;
+      padding: 0 9px;
+      border: 1px solid var(--line);
+      border-radius: 7px;
+      color: var(--foreground);
+      background: var(--canvas);
+      font: inherit;
+      font-size: 11px;
+    }
+
+    .currency-setting select:focus-visible {
+      outline: 2px solid var(--green);
+      outline-offset: 2px;
+    }
+
+    .currency-setting select:disabled {
+      cursor: not-allowed;
+      opacity: 0.6;
+    }
+
+    .portfolio-rate {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px 10px;
+      margin-top: -8px;
+      color: var(--quiet);
+      font-family: var(--mono);
+      font-size: 10px;
+      line-height: 1.6;
+    }
+
+    .portfolio-rate-warning {
+      color: var(--ochre);
+    }
+
     .portfolio-polaroid .module-head,
     .portfolio-polaroid .portfolio-details {
       position: static;
@@ -5658,11 +6200,6 @@ onUnmounted(() => {
     }
 
     .dashboard .watch-card {
-      border-bottom: 1px solid var(--line-light);
-    }
-
-    .dashboard .market-row {
-      padding: 14px 0;
       border-bottom: 1px solid var(--line-light);
     }
 

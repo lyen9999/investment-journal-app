@@ -1,11 +1,164 @@
 -- Run this once in Supabase Dashboard > SQL Editor.
--- The app uses Google Auth, so all data is restricted to authenticated users.
+-- Personal data is restricted to authenticated users; shared market history is public read-only.
+
+create table if not exists public.account_profiles (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  role text not null default 'user' check (role in ('user', 'admin')),
+  status text not null default 'active' check (status in ('active', 'disabled')),
+  disabled_reason text,
+  disabled_at timestamptz,
+  disabled_by uuid,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.account_profiles enable row level security;
+
+revoke all on table public.account_profiles from anon, authenticated;
+grant select on table public.account_profiles to authenticated;
+grant all on table public.account_profiles to service_role;
+
+drop policy if exists "Users can read their own account profile" on public.account_profiles;
+create policy "Users can read their own account profile"
+  on public.account_profiles for select to authenticated
+  using ((select auth.uid()) = user_id);
+
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+begin
+  insert into public.account_profiles (user_id)
+  values (new.id)
+  on conflict (user_id) do nothing;
+  return new;
+end;
+$$;
+
+revoke all on function public.handle_new_user() from public;
+grant execute on function public.handle_new_user() to service_role, postgres;
+
+drop trigger if exists on_auth_user_created_account_profile on auth.users;
+create trigger on_auth_user_created_account_profile
+  after insert on auth.users
+  for each row execute procedure public.handle_new_user();
+
+insert into public.account_profiles (user_id)
+select id from auth.users
+on conflict (user_id) do nothing;
+
+create or replace function public.is_active_account()
+returns boolean
+language sql
+stable
+security invoker
+set search_path = public
+as $$
+  select exists (
+    select 1
+    from public.account_profiles
+    where user_id = (select auth.uid())
+      and status = 'active'
+  );
+$$;
+
+revoke all on function public.is_active_account() from public;
+grant execute on function public.is_active_account() to authenticated;
+
+create or replace function public.prevent_last_active_admin_change()
+returns trigger
+language plpgsql
+security invoker
+set search_path = public
+as $$
+begin
+  if tg_op = 'DELETE' then
+    if old.role = 'admin'
+      and old.status = 'active'
+      and not exists (
+        select 1
+        from public.account_profiles
+        where user_id <> old.user_id
+          and role = 'admin'
+          and status = 'active'
+      ) then
+      raise exception 'Cannot remove the last active admin';
+    end if;
+    return old;
+  end if;
+
+  if old.role = 'admin'
+    and old.status = 'active'
+    and (new.role <> 'admin' or new.status <> 'active')
+    and not exists (
+      select 1
+      from public.account_profiles
+      where user_id <> old.user_id
+        and role = 'admin'
+        and status = 'active'
+    ) then
+    raise exception 'Cannot remove the last active admin';
+  end if;
+  return new;
+end;
+$$;
+
+revoke all on function public.prevent_last_active_admin_change() from public;
+grant execute on function public.prevent_last_active_admin_change() to service_role, postgres;
+
+drop trigger if exists account_profiles_last_admin_guard on public.account_profiles;
+create constraint trigger account_profiles_last_admin_guard
+  after update or delete on public.account_profiles
+  deferrable initially immediate
+  for each row execute procedure public.prevent_last_active_admin_change();
+
+create table if not exists public.admin_audit_logs (
+  id uuid primary key default gen_random_uuid(),
+  actor_user_id uuid,
+  target_user_id uuid,
+  action text not null check (action in ('disable', 'enable', 'delete', 'role_change', 'settings_change')),
+  reason text,
+  details jsonb not null default '{}'::jsonb check (jsonb_typeof(details) = 'object'),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists admin_audit_logs_created_at_idx
+  on public.admin_audit_logs (created_at desc);
+
+alter table public.admin_audit_logs enable row level security;
+
+revoke all on table public.admin_audit_logs from anon, authenticated;
+grant all on table public.admin_audit_logs to service_role;
+
+create table if not exists public.system_settings (
+  id boolean primary key default true check (id = true),
+  maintenance_mode boolean not null default false,
+  maintenance_message text not null default '系統正在整理資料，稍後再回來看看。',
+  daily_batch_enabled boolean not null default true,
+  display_name text not null default '投資日誌',
+  updated_by uuid,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.system_settings enable row level security;
+
+revoke all on table public.system_settings from anon, authenticated;
+grant all on table public.system_settings to service_role;
+
+insert into public.system_settings (id)
+values (true)
+on conflict (id) do nothing;
 
 create table if not exists public.portfolios (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null unique references auth.users(id) on delete cascade,
   display_currency text not null default 'TWD' check (display_currency in ('TWD', 'USD')),
   state jsonb not null default '{"holdings": [], "cash": {"TWD": 0, "USD": 0}}'::jsonb,
+  initial_state jsonb,
+  ledger_version bigint not null default 0 check (ledger_version >= 0),
+  initial_version bigint not null default 0 check (initial_version >= 0),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -21,7 +174,13 @@ create table if not exists public.trades (
   price numeric(20, 4) not null check (price > 0),
   currency text not null check (currency in ('TWD', 'USD')),
   occurred_at timestamptz not null default now(),
-  created_at timestamptz not null default now()
+  created_at timestamptz not null default now(),
+  transaction_group_id uuid not null default gen_random_uuid(),
+  version integer not null default 1 check (version > 0),
+  status text not null default 'active' check (status in ('active', 'superseded', 'voided')),
+  previous_version_id uuid references public.trades(id) on delete set null,
+  voided_at timestamptz,
+  void_reason text
 );
 
 create index if not exists trades_portfolio_occurred_at_idx
@@ -30,14 +189,158 @@ create index if not exists trades_portfolio_occurred_at_idx
 alter table public.portfolios
   add column if not exists initial_state jsonb;
 
+alter table public.portfolios
+  add column if not exists ledger_version bigint not null default 0;
+
+alter table public.portfolios
+  add column if not exists initial_version bigint not null default 0;
+
+alter table public.trades
+  add column if not exists transaction_group_id uuid;
+
+alter table public.trades
+  add column if not exists version integer not null default 1;
+
+alter table public.trades
+  add column if not exists status text not null default 'active';
+
+alter table public.trades
+  add column if not exists previous_version_id uuid;
+
+alter table public.trades
+  add column if not exists voided_at timestamptz;
+
+alter table public.trades
+  add column if not exists void_reason text;
+
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'trades_version_positive_check'
+      and conrelid = 'public.trades'::regclass
+  ) then
+    alter table public.trades
+      add constraint trades_version_positive_check check (version > 0);
+  end if;
+
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'trades_status_valid_check'
+      and conrelid = 'public.trades'::regclass
+  ) then
+    alter table public.trades
+      add constraint trades_status_valid_check check (status in ('active', 'superseded', 'voided'));
+  end if;
+end $$;
+
+update public.trades
+set transaction_group_id = id
+where transaction_group_id is null;
+
+alter table public.trades
+  alter column transaction_group_id set default gen_random_uuid();
+
+alter table public.trades
+  alter column transaction_group_id set not null;
+
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'trades_previous_version_id_fkey'
+      and conrelid = 'public.trades'::regclass
+  ) then
+    alter table public.trades
+      add constraint trades_previous_version_id_fkey
+      foreign key (previous_version_id) references public.trades(id) on delete set null;
+  end if;
+end $$;
+
+update public.portfolios
+set initial_version = 1
+where initial_state is not null
+  and initial_version = 0;
+
+update public.portfolios as portfolio
+set ledger_version = greatest(
+  portfolio.initial_version,
+  coalesce((select max(trade.version) from public.trades as trade where trade.portfolio_id = portfolio.id), 0)
+)
+where portfolio.ledger_version = 0;
+
 create index if not exists trades_portfolio_occurred_at_id_idx
   on public.trades (portfolio_id, occurred_at desc, id desc);
 
+create unique index if not exists trades_group_version_idx
+  on public.trades (transaction_group_id, version);
+
+create unique index if not exists trades_one_active_version_idx
+  on public.trades (transaction_group_id)
+  where status = 'active';
+
+create index if not exists trades_portfolio_status_occurred_at_idx
+  on public.trades (portfolio_id, status, occurred_at desc, created_at desc);
+
+create table if not exists public.portfolio_baseline_versions (
+  id uuid primary key default gen_random_uuid(),
+  portfolio_id uuid not null references public.portfolios(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  version bigint not null check (version > 0),
+  state jsonb not null,
+  created_at timestamptz not null default now(),
+  unique (portfolio_id, version)
+);
+
+create index if not exists portfolio_baseline_versions_portfolio_idx
+  on public.portfolio_baseline_versions (portfolio_id, version desc);
+
+insert into public.portfolio_baseline_versions (portfolio_id, user_id, version, state, created_at)
+select id, user_id, 1, initial_state, created_at
+from public.portfolios
+where initial_state is not null
+on conflict (portfolio_id, version) do nothing;
+
+create table if not exists public.portfolio_ledger_snapshots (
+  id uuid primary key default gen_random_uuid(),
+  portfolio_id uuid not null references public.portfolios(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  ledger_version bigint not null check (ledger_version > 0),
+  baseline_version bigint not null check (baseline_version > 0),
+  event_type text not null check (event_type in ('baseline_set', 'baseline_corrected', 'trade_created', 'trade_edited', 'trade_voided', 'trade_restored')),
+  trade_id uuid references public.trades(id) on delete set null,
+  state jsonb not null,
+  created_at timestamptz not null default now(),
+  unique (portfolio_id, ledger_version)
+);
+
+create index if not exists portfolio_ledger_snapshots_portfolio_created_idx
+  on public.portfolio_ledger_snapshots (portfolio_id, created_at desc);
+
+create index if not exists portfolio_ledger_snapshots_trade_idx
+  on public.portfolio_ledger_snapshots (trade_id);
+
 alter table public.portfolios enable row level security;
 alter table public.trades enable row level security;
+alter table public.portfolio_baseline_versions enable row level security;
+alter table public.portfolio_ledger_snapshots enable row level security;
 
-grant select, insert, update on public.portfolios to authenticated;
-grant select, insert on public.trades to authenticated;
+revoke all on table public.portfolios from anon, authenticated;
+grant select on public.portfolios to authenticated;
+grant insert (user_id, display_currency) on public.portfolios to authenticated;
+grant update (display_currency) on public.portfolios to authenticated;
+
+revoke all on table public.trades from anon, authenticated;
+grant select on public.trades to authenticated;
+
+revoke all on table public.portfolio_baseline_versions from anon, authenticated;
+grant select on public.portfolio_baseline_versions to authenticated;
+
+revoke all on table public.portfolio_ledger_snapshots from anon, authenticated;
+grant select on public.portfolio_ledger_snapshots to authenticated;
 
 drop policy if exists "Users can read their own portfolio" on public.portfolios;
 create policy "Users can read their own portfolio"
@@ -68,18 +371,329 @@ create policy "Users can read their own trades"
   );
 
 drop policy if exists "Users can create their own trades" on public.trades;
-create policy "Users can create their own trades"
-  on public.trades for insert to authenticated
-  with check (
-    (select auth.uid()) = user_id
-    and exists (
-      select 1 from public.portfolios
-      where portfolios.id = trades.portfolio_id
-        and portfolios.user_id = (select auth.uid())
-    )
+
+drop policy if exists "Users can read their own baseline versions" on public.portfolio_baseline_versions;
+create policy "Users can read their own baseline versions"
+  on public.portfolio_baseline_versions for select to authenticated
+  using ((select auth.uid()) = user_id);
+
+drop policy if exists "Users can read their own ledger snapshots" on public.portfolio_ledger_snapshots;
+create policy "Users can read their own ledger snapshots"
+  on public.portfolio_ledger_snapshots for select to authenticated
+  using ((select auth.uid()) = user_id);
+
+create schema if not exists private;
+revoke all on schema private from public;
+
+create or replace function private.validate_portfolio_state(p_state jsonb)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  holding jsonb;
+  currency_code text;
+  cash_value numeric;
+begin
+  if p_state is null
+    or jsonb_typeof(p_state) <> 'object'
+    or jsonb_typeof(p_state->'holdings') <> 'array'
+    or jsonb_typeof(p_state->'cash') <> 'object' then
+    raise exception '資產狀態格式無效';
+  end if;
+
+  for currency_code in select unnest(array['TWD', 'USD']) loop
+    if coalesce(jsonb_typeof(p_state->'cash'->currency_code), '') <> 'number' then
+      raise exception '現金資料格式無效';
+    end if;
+    cash_value := (p_state->'cash'->>currency_code)::numeric;
+    if cash_value < 0 then
+      raise exception '現金不可小於 0';
+    end if;
+  end loop;
+
+  for holding in select value from jsonb_array_elements(p_state->'holdings') loop
+    if coalesce(holding->>'market', '') not in ('TW', 'US')
+      or coalesce(char_length(trim(holding->>'symbol')), 0) = 0
+      or coalesce(holding->>'currency', '') not in ('TWD', 'USD')
+      or ((holding->>'market') = 'TW' and (holding->>'currency') <> 'TWD')
+      or ((holding->>'market') = 'US' and (holding->>'currency') <> 'USD')
+      or coalesce(jsonb_typeof(holding->'quantity'), '') <> 'number'
+      or coalesce(jsonb_typeof(holding->'averageCost'), '') <> 'number'
+      or (holding->>'quantity')::numeric <= 0
+      or (holding->>'averageCost')::numeric <= 0 then
+      raise exception '持股資料格式無效';
+    end if;
+  end loop;
+end;
+$$;
+
+create or replace function private.apply_trade_to_state(
+  p_state jsonb,
+  p_side text,
+  p_market text,
+  p_symbol text,
+  p_quantity numeric,
+  p_price numeric,
+  p_currency text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  next_state jsonb;
+  holdings jsonb;
+  holding jsonb;
+  symbol_key text := upper(trim(coalesce(p_symbol, '')));
+  holding_index integer := null;
+  index_value integer;
+  cash_value numeric;
+  amount numeric;
+  old_quantity numeric;
+  old_average_cost numeric;
+  new_quantity numeric;
+  new_average_cost numeric;
+begin
+  perform private.validate_portfolio_state(p_state);
+
+  if p_side not in ('buy', 'sell') then
+    raise exception '交易方向無效';
+  end if;
+  if p_market not in ('TW', 'US') then
+    raise exception '市場無效';
+  end if;
+  if (p_market = 'TW' and p_currency <> 'TWD') or (p_market = 'US' and p_currency <> 'USD') then
+    raise exception '市場與交易幣別不一致';
+  end if;
+  if symbol_key = '' or p_quantity is null or p_quantity <= 0 or p_price is null or p_price <= 0 then
+    raise exception '交易資料無效';
+  end if;
+
+  holdings := p_state->'holdings';
+  if jsonb_array_length(holdings) > 0 then
+    for index_value in 0 .. jsonb_array_length(holdings) - 1 loop
+      holding := holdings->index_value;
+      if holding->>'market' = p_market and upper(trim(holding->>'symbol')) = symbol_key then
+        holding_index := index_value;
+        exit;
+      end if;
+    end loop;
+  end if;
+
+  amount := p_quantity * p_price;
+  cash_value := (p_state->'cash'->>p_currency)::numeric;
+
+  if p_side = 'buy' then
+    if cash_value < amount then
+      raise exception '買入所需現金不足';
+    end if;
+
+    if holding_index is not null then
+      holding := holdings->holding_index;
+      if holding->>'currency' <> p_currency then
+        raise exception '交易幣別與目前持股不一致';
+      end if;
+      old_quantity := (holding->>'quantity')::numeric;
+      old_average_cost := (holding->>'averageCost')::numeric;
+      new_quantity := old_quantity + p_quantity;
+      new_average_cost := ((old_quantity * old_average_cost) + amount) / new_quantity;
+      next_state := jsonb_set(
+        p_state,
+        array['holdings', holding_index::text],
+        holding || jsonb_build_object('quantity', new_quantity, 'averageCost', new_average_cost),
+        false
+      );
+    else
+      next_state := jsonb_set(
+        p_state,
+        '{holdings}',
+        holdings || jsonb_build_array(jsonb_build_object(
+          'market', p_market,
+          'symbol', symbol_key,
+          'quantity', p_quantity,
+          'averageCost', p_price,
+          'currency', p_currency
+        )),
+        false
+      );
+    end if;
+
+    return jsonb_set(
+      next_state,
+      array['cash', p_currency],
+      to_jsonb(cash_value - amount),
+      false
+    );
+  end if;
+
+  if holding_index is null then
+    raise exception '找不到要賣出的持股';
+  end if;
+
+  holding := holdings->holding_index;
+  if holding->>'currency' <> p_currency then
+    raise exception '交易幣別與目前持股不一致';
+  end if;
+  old_quantity := (holding->>'quantity')::numeric;
+  if p_quantity > old_quantity then
+    raise exception '賣出股數不可超過目前持股';
+  end if;
+
+  new_quantity := old_quantity - p_quantity;
+  next_state := jsonb_set(
+    p_state,
+    array['cash', p_currency],
+    to_jsonb(cash_value + amount),
+    false
   );
 
-create or replace function public.save_trade(
+  if new_quantity = 0 then
+    return jsonb_set(next_state, '{holdings}', holdings - holding_index, false);
+  end if;
+
+  return jsonb_set(
+    next_state,
+    array['holdings', holding_index::text],
+    holding || jsonb_build_object('quantity', new_quantity),
+    false
+  );
+end;
+$$;
+
+create or replace function private.rebuild_portfolio_state(
+  p_portfolio_id uuid,
+  p_initial_state jsonb
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  rebuilt_state jsonb := p_initial_state;
+  trade_row public.trades;
+begin
+  perform private.validate_portfolio_state(p_initial_state);
+
+  -- ponytail: JSONB holdings keep this MVP small; normalize holdings into rows if portfolios become large.
+  for trade_row in
+    select *
+    from public.trades
+    where portfolio_id = p_portfolio_id
+      and status = 'active'
+    order by occurred_at asc, created_at asc, id asc
+  loop
+    rebuilt_state := private.apply_trade_to_state(
+      rebuilt_state,
+      trade_row.side,
+      trade_row.market,
+      trade_row.symbol,
+      trade_row.quantity,
+      trade_row.price,
+      trade_row.currency
+    );
+  end loop;
+
+  return rebuilt_state;
+end;
+$$;
+
+revoke all on function private.validate_portfolio_state(jsonb) from public, anon, authenticated;
+revoke all on function private.apply_trade_to_state(jsonb, text, text, text, numeric, numeric, text) from public, anon, authenticated;
+revoke all on function private.rebuild_portfolio_state(uuid, jsonb) from public, anon, authenticated;
+
+drop function if exists public.save_trade(uuid, text, text, text, numeric, numeric, text, timestamptz, jsonb);
+drop function if exists public.set_initial_portfolio(uuid, jsonb, jsonb);
+drop function if exists public.replace_trade(uuid, uuid, text, text, text, numeric, numeric, text, timestamptz, jsonb);
+drop function if exists public.delete_trade(uuid, uuid, jsonb);
+
+create or replace function public.set_portfolio_baseline(
+  p_portfolio_id uuid,
+  p_initial_state jsonb,
+  p_expected_ledger_version bigint
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  current_portfolio public.portfolios;
+  next_state jsonb;
+  next_initial_version bigint;
+  next_ledger_version bigint;
+  event_name text;
+begin
+  if (select auth.uid()) is null then
+    raise exception 'Authentication required';
+  end if;
+  if not public.is_active_account() then
+    raise exception 'Account is disabled';
+  end if;
+  if p_expected_ledger_version is null then
+    raise exception '缺少資料版本';
+  end if;
+
+  select * into current_portfolio
+  from public.portfolios
+  where id = p_portfolio_id
+    and user_id = (select auth.uid())
+  for update;
+
+  if not found then
+    raise exception 'Portfolio not found';
+  end if;
+  if current_portfolio.ledger_version <> p_expected_ledger_version then
+    raise exception '資料已在其他裝置更新，請重新載入後再試' using errcode = '40001';
+  end if;
+
+  perform private.validate_portfolio_state(p_initial_state);
+  next_state := private.rebuild_portfolio_state(p_portfolio_id, p_initial_state);
+  next_initial_version := case
+    when current_portfolio.initial_state is null then 1
+    else greatest(current_portfolio.initial_version + 1, 1)
+  end;
+  next_ledger_version := current_portfolio.ledger_version + 1;
+  event_name := case
+    when current_portfolio.initial_state is null then 'baseline_set'
+    else 'baseline_corrected'
+  end;
+
+  update public.portfolios
+  set initial_state = p_initial_state,
+      initial_version = next_initial_version,
+      state = next_state,
+      ledger_version = next_ledger_version,
+      updated_at = now()
+  where id = p_portfolio_id;
+
+  insert into public.portfolio_baseline_versions (portfolio_id, user_id, version, state)
+  values (p_portfolio_id, (select auth.uid()), next_initial_version, p_initial_state);
+
+  insert into public.portfolio_ledger_snapshots (
+    portfolio_id, user_id, ledger_version, baseline_version, event_type, state
+  )
+  values (
+    p_portfolio_id,
+    (select auth.uid()),
+    next_ledger_version,
+    next_initial_version,
+    event_name,
+    next_state
+  );
+
+  return jsonb_build_object(
+    'state', next_state,
+    'ledger_version', next_ledger_version,
+    'initial_version', next_initial_version
+  );
+end;
+$$;
+
+create or replace function public.create_trade_version(
   p_portfolio_id uuid,
   p_side text,
   p_market text,
@@ -88,22 +702,40 @@ create or replace function public.save_trade(
   p_price numeric,
   p_currency text,
   p_occurred_at timestamptz,
-  p_state jsonb
+  p_expected_ledger_version bigint
 )
 returns jsonb
 language plpgsql
-security invoker
-set search_path = public
+security definer
+set search_path = ''
 as $$
 declare
+  current_portfolio public.portfolios;
   saved_trade public.trades;
+  next_state jsonb;
+  next_ledger_version bigint;
 begin
-  if not exists (
-    select 1 from public.portfolios
-    where id = p_portfolio_id
-      and user_id = (select auth.uid())
-  ) then
-    raise exception 'Portfolio not found';
+  if (select auth.uid()) is null then
+    raise exception 'Authentication required';
+  end if;
+  if not public.is_active_account() then
+    raise exception 'Account is disabled';
+  end if;
+  if p_expected_ledger_version is null then
+    raise exception '缺少資料版本';
+  end if;
+
+  select * into current_portfolio
+  from public.portfolios
+  where id = p_portfolio_id
+    and user_id = (select auth.uid())
+  for update;
+
+  if not found or current_portfolio.initial_state is null then
+    raise exception 'Portfolio not found or starting assets are not set';
+  end if;
+  if current_portfolio.ledger_version <> p_expected_ledger_version then
+    raise exception '資料已在其他裝置更新，請重新載入後再試' using errcode = '40001';
   end if;
 
   insert into public.trades (
@@ -122,66 +754,38 @@ begin
   )
   returning * into saved_trade;
 
-  update public.portfolios
-  set state = p_state, updated_at = now()
-  where id = p_portfolio_id
-    and user_id = (select auth.uid());
+  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state);
+  next_ledger_version := current_portfolio.ledger_version + 1;
 
-  if not found then
-    raise exception 'Portfolio update failed';
-  end if;
+  update public.portfolios
+  set state = next_state,
+      ledger_version = next_ledger_version,
+      updated_at = now()
+  where id = p_portfolio_id;
+
+  insert into public.portfolio_ledger_snapshots (
+    portfolio_id, user_id, ledger_version, baseline_version, event_type, trade_id, state
+  )
+  values (
+    p_portfolio_id,
+    (select auth.uid()),
+    next_ledger_version,
+    current_portfolio.initial_version,
+    'trade_created',
+    saved_trade.id,
+    next_state
+  );
 
   return jsonb_build_object(
-    'id', saved_trade.id,
-    'occurred_at', saved_trade.occurred_at,
-    'created_at', saved_trade.created_at
+    'trade', to_jsonb(saved_trade),
+    'state', next_state,
+    'ledger_version', next_ledger_version,
+    'initial_version', current_portfolio.initial_version
   );
 end;
 $$;
 
-grant execute on function public.save_trade(uuid, text, text, text, numeric, numeric, text, timestamptz, jsonb)
-  to authenticated;
-
-create or replace function public.set_initial_portfolio(
-  p_portfolio_id uuid,
-  p_initial_state jsonb,
-  p_state jsonb
-)
-returns void
-language plpgsql
-security definer
-set search_path = ''
-as $$
-declare
-  saved_initial_state jsonb;
-begin
-  if (select auth.uid()) is null then
-    raise exception 'Authentication required';
-  end if;
-
-  select initial_state into saved_initial_state
-  from public.portfolios
-  where id = p_portfolio_id
-    and user_id = (select auth.uid())
-  for update;
-
-  if not found then
-    raise exception 'Portfolio not found';
-  end if;
-  if saved_initial_state is not null then
-    raise exception 'Initial portfolio is already set';
-  end if;
-
-  update public.portfolios
-  set initial_state = p_initial_state,
-      state = p_state,
-      updated_at = now()
-  where id = p_portfolio_id
-    and user_id = (select auth.uid());
-end;
-$$;
-
-create or replace function public.replace_trade(
+create or replace function public.edit_trade_version(
   p_portfolio_id uuid,
   p_trade_id uuid,
   p_side text,
@@ -191,7 +795,7 @@ create or replace function public.replace_trade(
   p_price numeric,
   p_currency text,
   p_occurred_at timestamptz,
-  p_state jsonb
+  p_expected_ledger_version bigint
 )
 returns jsonb
 language plpgsql
@@ -199,101 +803,307 @@ security definer
 set search_path = ''
 as $$
 declare
+  current_portfolio public.portfolios;
+  previous_trade public.trades;
   saved_trade public.trades;
+  next_state jsonb;
+  next_ledger_version bigint;
 begin
   if (select auth.uid()) is null then
     raise exception 'Authentication required';
   end if;
+  if not public.is_active_account() then
+    raise exception 'Account is disabled';
+  end if;
+  if p_expected_ledger_version is null then
+    raise exception '缺少資料版本';
+  end if;
 
-  perform 1
+  select * into current_portfolio
   from public.portfolios
   where id = p_portfolio_id
     and user_id = (select auth.uid())
-    and initial_state is not null
   for update;
 
-  if not found then
+  if not found or current_portfolio.initial_state is null then
     raise exception 'Portfolio not found or starting assets are not set';
   end if;
+  if current_portfolio.ledger_version <> p_expected_ledger_version then
+    raise exception '資料已在其他裝置更新，請重新載入後再試' using errcode = '40001';
+  end if;
 
-  update public.trades
-  set side = p_side,
-      market = p_market,
-      symbol = upper(trim(p_symbol)),
-      quantity = p_quantity,
-      price = p_price,
-      currency = p_currency,
-      occurred_at = p_occurred_at
+  select * into previous_trade
+  from public.trades
   where id = p_trade_id
     and portfolio_id = p_portfolio_id
     and user_id = (select auth.uid())
-  returning * into saved_trade;
+  for update;
 
   if not found then
     raise exception 'Trade not found';
   end if;
+  if previous_trade.status <> 'active' then
+    raise exception '只有有效交易可以編輯';
+  end if;
+
+  update public.trades
+  set status = 'superseded'
+  where id = previous_trade.id;
+
+  insert into public.trades (
+    portfolio_id, user_id, side, market, symbol, quantity, price, currency,
+    occurred_at, transaction_group_id, version, status, previous_version_id
+  )
+  values (
+    p_portfolio_id,
+    (select auth.uid()),
+    p_side,
+    p_market,
+    upper(trim(p_symbol)),
+    p_quantity,
+    p_price,
+    p_currency,
+    coalesce(p_occurred_at, now()),
+    previous_trade.transaction_group_id,
+    previous_trade.version + 1,
+    'active',
+    previous_trade.id
+  )
+  returning * into saved_trade;
+
+  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state);
+  next_ledger_version := current_portfolio.ledger_version + 1;
 
   update public.portfolios
-  set state = p_state, updated_at = now()
-  where id = p_portfolio_id
-    and user_id = (select auth.uid());
+  set state = next_state,
+      ledger_version = next_ledger_version,
+      updated_at = now()
+  where id = p_portfolio_id;
+
+  insert into public.portfolio_ledger_snapshots (
+    portfolio_id, user_id, ledger_version, baseline_version, event_type, trade_id, state
+  )
+  values (
+    p_portfolio_id,
+    (select auth.uid()),
+    next_ledger_version,
+    current_portfolio.initial_version,
+    'trade_edited',
+    saved_trade.id,
+    next_state
+  );
 
   return jsonb_build_object(
-    'id', saved_trade.id,
-    'occurred_at', saved_trade.occurred_at,
-    'created_at', saved_trade.created_at
+    'trade', to_jsonb(saved_trade),
+    'previous_trade_id', previous_trade.id,
+    'state', next_state,
+    'ledger_version', next_ledger_version,
+    'initial_version', current_portfolio.initial_version
   );
 end;
 $$;
 
-create or replace function public.delete_trade(
+create or replace function public.void_trade_version(
   p_portfolio_id uuid,
   p_trade_id uuid,
-  p_state jsonb
+  p_expected_ledger_version bigint
 )
-returns void
+returns jsonb
 language plpgsql
 security definer
 set search_path = ''
 as $$
+declare
+  current_portfolio public.portfolios;
+  saved_trade public.trades;
+  next_state jsonb;
+  next_ledger_version bigint;
 begin
   if (select auth.uid()) is null then
     raise exception 'Authentication required';
   end if;
+  if not public.is_active_account() then
+    raise exception 'Account is disabled';
+  end if;
+  if p_expected_ledger_version is null then
+    raise exception '缺少資料版本';
+  end if;
 
-  perform 1
+  select * into current_portfolio
   from public.portfolios
   where id = p_portfolio_id
     and user_id = (select auth.uid())
-    and initial_state is not null
   for update;
 
-  if not found then
+  if not found or current_portfolio.initial_state is null then
     raise exception 'Portfolio not found or starting assets are not set';
   end if;
-
-  delete from public.trades
-  where id = p_trade_id
-    and portfolio_id = p_portfolio_id
-    and user_id = (select auth.uid());
-
-  if not found then
-    raise exception 'Trade not found';
+  if current_portfolio.ledger_version <> p_expected_ledger_version then
+    raise exception '資料已在其他裝置更新，請重新載入後再試' using errcode = '40001';
   end if;
 
+  update public.trades
+  set status = 'voided',
+      voided_at = now()
+  where id = p_trade_id
+    and portfolio_id = p_portfolio_id
+    and user_id = (select auth.uid())
+    and status = 'active'
+  returning * into saved_trade;
+
+  if not found then
+    raise exception '找不到有效交易';
+  end if;
+
+  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state);
+  next_ledger_version := current_portfolio.ledger_version + 1;
+
   update public.portfolios
-  set state = p_state, updated_at = now()
-  where id = p_portfolio_id
-    and user_id = (select auth.uid());
+  set state = next_state,
+      ledger_version = next_ledger_version,
+      updated_at = now()
+  where id = p_portfolio_id;
+
+  insert into public.portfolio_ledger_snapshots (
+    portfolio_id, user_id, ledger_version, baseline_version, event_type, trade_id, state
+  )
+  values (
+    p_portfolio_id,
+    (select auth.uid()),
+    next_ledger_version,
+    current_portfolio.initial_version,
+    'trade_voided',
+    saved_trade.id,
+    next_state
+  );
+
+  return jsonb_build_object(
+    'trade', to_jsonb(saved_trade),
+    'state', next_state,
+    'ledger_version', next_ledger_version,
+    'initial_version', current_portfolio.initial_version
+  );
 end;
 $$;
 
-revoke all on function public.set_initial_portfolio(uuid, jsonb, jsonb) from public;
-revoke all on function public.replace_trade(uuid, uuid, text, text, text, numeric, numeric, text, timestamptz, jsonb) from public;
-revoke all on function public.delete_trade(uuid, uuid, jsonb) from public;
-grant execute on function public.set_initial_portfolio(uuid, jsonb, jsonb) to authenticated;
-grant execute on function public.replace_trade(uuid, uuid, text, text, text, numeric, numeric, text, timestamptz, jsonb) to authenticated;
-grant execute on function public.delete_trade(uuid, uuid, jsonb) to authenticated;
+create or replace function public.restore_trade_version(
+  p_portfolio_id uuid,
+  p_trade_id uuid,
+  p_expected_ledger_version bigint
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  current_portfolio public.portfolios;
+  previous_trade public.trades;
+  saved_trade public.trades;
+  next_state jsonb;
+  next_ledger_version bigint;
+begin
+  if (select auth.uid()) is null then
+    raise exception 'Authentication required';
+  end if;
+  if not public.is_active_account() then
+    raise exception 'Account is disabled';
+  end if;
+  if p_expected_ledger_version is null then
+    raise exception '缺少資料版本';
+  end if;
+
+  select * into current_portfolio
+  from public.portfolios
+  where id = p_portfolio_id
+    and user_id = (select auth.uid())
+  for update;
+
+  if not found or current_portfolio.initial_state is null then
+    raise exception 'Portfolio not found or starting assets are not set';
+  end if;
+  if current_portfolio.ledger_version <> p_expected_ledger_version then
+    raise exception '資料已在其他裝置更新，請重新載入後再試' using errcode = '40001';
+  end if;
+
+  select * into previous_trade
+  from public.trades
+  where id = p_trade_id
+    and portfolio_id = p_portfolio_id
+    and user_id = (select auth.uid())
+  for update;
+
+  if not found or previous_trade.status <> 'voided' then
+    raise exception '只有已作廢交易可以恢復';
+  end if;
+
+  update public.trades
+  set status = 'superseded'
+  where id = previous_trade.id;
+
+  insert into public.trades (
+    portfolio_id, user_id, side, market, symbol, quantity, price, currency,
+    occurred_at, transaction_group_id, version, status, previous_version_id
+  )
+  values (
+    p_portfolio_id,
+    (select auth.uid()),
+    previous_trade.side,
+    previous_trade.market,
+    previous_trade.symbol,
+    previous_trade.quantity,
+    previous_trade.price,
+    previous_trade.currency,
+    previous_trade.occurred_at,
+    previous_trade.transaction_group_id,
+    previous_trade.version + 1,
+    'active',
+    previous_trade.id
+  )
+  returning * into saved_trade;
+
+  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state);
+  next_ledger_version := current_portfolio.ledger_version + 1;
+
+  update public.portfolios
+  set state = next_state,
+      ledger_version = next_ledger_version,
+      updated_at = now()
+  where id = p_portfolio_id;
+
+  insert into public.portfolio_ledger_snapshots (
+    portfolio_id, user_id, ledger_version, baseline_version, event_type, trade_id, state
+  )
+  values (
+    p_portfolio_id,
+    (select auth.uid()),
+    next_ledger_version,
+    current_portfolio.initial_version,
+    'trade_restored',
+    saved_trade.id,
+    next_state
+  );
+
+  return jsonb_build_object(
+    'trade', to_jsonb(saved_trade),
+    'previous_trade_id', previous_trade.id,
+    'state', next_state,
+    'ledger_version', next_ledger_version,
+    'initial_version', current_portfolio.initial_version
+  );
+end;
+$$;
+
+revoke all on function public.set_portfolio_baseline(uuid, jsonb, bigint) from public, anon, authenticated;
+revoke all on function public.create_trade_version(uuid, text, text, text, numeric, numeric, text, timestamptz, bigint) from public, anon, authenticated;
+revoke all on function public.edit_trade_version(uuid, uuid, text, text, text, numeric, numeric, text, timestamptz, bigint) from public, anon, authenticated;
+revoke all on function public.void_trade_version(uuid, uuid, bigint) from public, anon, authenticated;
+revoke all on function public.restore_trade_version(uuid, uuid, bigint) from public, anon, authenticated;
+grant execute on function public.set_portfolio_baseline(uuid, jsonb, bigint) to authenticated;
+grant execute on function public.create_trade_version(uuid, text, text, text, numeric, numeric, text, timestamptz, bigint) to authenticated;
+grant execute on function public.edit_trade_version(uuid, uuid, text, text, text, numeric, numeric, text, timestamptz, bigint) to authenticated;
+grant execute on function public.void_trade_version(uuid, uuid, bigint) to authenticated;
+grant execute on function public.restore_trade_version(uuid, uuid, bigint) to authenticated;
 
 create table if not exists public.goals (
   id uuid primary key default gen_random_uuid(),
@@ -391,6 +1201,10 @@ create table if not exists public.daily_asset_snapshots (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
   snapshot_date date not null,
+  base_currency text not null default 'TWD' check (base_currency = 'TWD'),
+  usd_to_twd numeric(20, 8) check (usd_to_twd is null or usd_to_twd > 0),
+  exchange_rate_date date,
+  exchange_rate_source text,
   total_value numeric(20, 2) not null check (total_value >= 0),
   total_unrealized_pnl numeric(20, 2),
   stock_value numeric(20, 2) not null check (stock_value >= 0),
@@ -406,10 +1220,23 @@ alter table public.daily_asset_snapshots
 alter table public.daily_asset_snapshots
   add column if not exists source text;
 
+alter table public.daily_asset_snapshots
+  add column if not exists base_currency text not null default 'TWD' check (base_currency = 'TWD');
+
+alter table public.daily_asset_snapshots
+  add column if not exists usd_to_twd numeric(20, 8) check (usd_to_twd is null or usd_to_twd > 0);
+
+alter table public.daily_asset_snapshots
+  add column if not exists exchange_rate_date date;
+
+alter table public.daily_asset_snapshots
+  add column if not exists exchange_rate_source text;
+
 alter table public.daily_asset_snapshots enable row level security;
 
 revoke all on table public.daily_asset_snapshots from anon;
 grant select, insert on table public.daily_asset_snapshots to authenticated;
+grant select, insert, update on table public.daily_asset_snapshots to service_role;
 
 drop policy if exists "Users can read their own daily asset snapshots" on public.daily_asset_snapshots;
 create policy "Users can read their own daily asset snapshots"
@@ -420,6 +1247,202 @@ drop policy if exists "Users can create their own daily asset snapshots" on publ
 create policy "Users can create their own daily asset snapshots"
   on public.daily_asset_snapshots for insert to authenticated
   with check ((select auth.uid()) = user_id);
+
+create table if not exists public.exchange_rate_daily_snapshots (
+  snapshot_date date primary key,
+  usd_to_twd numeric(20, 8) not null check (usd_to_twd > 0),
+  rate_date date not null,
+  source text not null check (char_length(trim(source)) > 0),
+  fetched_at timestamptz not null default now(),
+  created_at timestamptz not null default now()
+);
+
+alter table public.exchange_rate_daily_snapshots enable row level security;
+
+revoke all on table public.exchange_rate_daily_snapshots from anon, authenticated;
+grant select on table public.exchange_rate_daily_snapshots to anon, authenticated;
+grant select, insert, update on table public.exchange_rate_daily_snapshots to service_role;
+
+drop policy if exists "Anyone can read shared exchange rate snapshots" on public.exchange_rate_daily_snapshots;
+create policy "Anyone can read shared exchange rate snapshots"
+  on public.exchange_rate_daily_snapshots for select to anon, authenticated
+  using (true);
+
+create table if not exists public.market_daily_snapshots (
+  snapshot_date date primary key,
+  fetched_at timestamptz,
+  taiwan_value numeric(20, 4) check (taiwan_value is null or taiwan_value > 0),
+  taiwan_data_date date,
+  taiwan_source text,
+  taiwan_status text not null default 'unavailable' check (taiwan_status in ('ok', 'unavailable')),
+  check (taiwan_status = 'unavailable' or (taiwan_value is not null and taiwan_data_date is not null and taiwan_source is not null)),
+  sp500_value numeric(20, 4) check (sp500_value is null or sp500_value > 0),
+  sp500_data_date date,
+  sp500_source text,
+  sp500_status text not null default 'unavailable' check (sp500_status in ('ok', 'unavailable')),
+  check (sp500_status = 'unavailable' or (sp500_value is not null and sp500_data_date is not null and sp500_source is not null)),
+  vix_value numeric(20, 4) check (vix_value is null or vix_value > 0),
+  vix_data_date date,
+  vix_source text,
+  vix_status text not null default 'unavailable' check (vix_status in ('ok', 'unavailable')),
+  check (vix_status = 'unavailable' or (vix_value is not null and vix_data_date is not null and vix_source is not null))
+);
+
+alter table public.market_daily_snapshots enable row level security;
+
+revoke all on table public.market_daily_snapshots from anon, authenticated;
+grant select on table public.market_daily_snapshots to anon, authenticated;
+grant select, insert, update on table public.market_daily_snapshots to service_role;
+
+drop policy if exists "Anyone can read shared market snapshots" on public.market_daily_snapshots;
+create policy "Anyone can read shared market snapshots"
+  on public.market_daily_snapshots for select to anon, authenticated
+  using (true);
+
+create table if not exists public.job_runs (
+  id uuid primary key default gen_random_uuid(),
+  job_name text not null check (char_length(trim(job_name)) between 1 and 80),
+  run_date date not null,
+  status text not null check (status in ('running', 'success', 'partial', 'failed')),
+  started_at timestamptz not null default now(),
+  finished_at timestamptz,
+  processed_count integer not null default 0 check (processed_count >= 0),
+  success_count integer not null default 0 check (success_count >= 0),
+  partial_count integer not null default 0 check (partial_count >= 0),
+  failed_count integer not null default 0 check (failed_count >= 0),
+  error_message text,
+  created_at timestamptz not null default now(),
+  unique (job_name, run_date)
+);
+
+create index if not exists job_runs_name_started_at_idx
+  on public.job_runs (job_name, started_at desc);
+
+alter table public.job_runs enable row level security;
+
+revoke all on table public.job_runs from anon, authenticated;
+grant select, insert, update on table public.job_runs to service_role;
+
+create or replace function public.claim_daily_job_run(
+  p_job_name text,
+  p_run_date date
+)
+returns jsonb
+language plpgsql
+security invoker
+set search_path = public
+as $$
+declare
+  current_job public.job_runs;
+begin
+  insert into public.job_runs (job_name, run_date, status)
+  values (p_job_name, p_run_date, 'running')
+  on conflict (job_name, run_date) do nothing
+  returning * into current_job;
+
+  if found then
+    return jsonb_build_object('state', 'started', 'job_run', to_jsonb(current_job));
+  end if;
+
+  select * into current_job
+  from public.job_runs
+  where job_name = p_job_name and run_date = p_run_date
+  for update;
+
+  if current_job.status = 'success' then
+    return jsonb_build_object('state', 'success', 'job_run', to_jsonb(current_job));
+  end if;
+
+  -- ponytail: 30-minute lease recovers crashed MVP runs; add a worker heartbeat before allowing longer jobs.
+  if current_job.status = 'running'
+    and current_job.started_at > now() - interval '30 minutes' then
+    return jsonb_build_object('state', 'running', 'job_run', to_jsonb(current_job));
+  end if;
+
+  update public.job_runs
+  set status = 'running',
+      started_at = now(),
+      finished_at = null,
+      processed_count = 0,
+      success_count = 0,
+      partial_count = 0,
+      failed_count = 0,
+      error_message = null
+  where id = current_job.id
+  returning * into current_job;
+
+  return jsonb_build_object('state', 'started', 'job_run', to_jsonb(current_job));
+end;
+$$;
+
+revoke all on function public.claim_daily_job_run(text, date) from public;
+grant execute on function public.claim_daily_job_run(text, date) to service_role;
+
+create table if not exists public.daily_data_status (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  status_date date not null,
+  job_run_id uuid references public.job_runs(id) on delete set null,
+  overall_status text not null check (overall_status in ('pending', 'success', 'partial', 'failed')),
+  quote_status text not null check (quote_status in ('pending', 'success', 'partial', 'failed', 'skipped')),
+  snapshot_status text not null check (snapshot_status in ('pending', 'success', 'partial', 'failed', 'skipped')),
+  conclusion_status text not null check (conclusion_status in ('pending', 'success', 'partial', 'failed', 'skipped')),
+  missing_symbols jsonb not null default '[]'::jsonb check (jsonb_typeof(missing_symbols) = 'array'),
+  quote_data_dates jsonb not null default '{}'::jsonb check (jsonb_typeof(quote_data_dates) = 'object'),
+  quote_sources jsonb not null default '{}'::jsonb check (jsonb_typeof(quote_sources) = 'object'),
+  message text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (user_id, status_date)
+);
+
+create index if not exists daily_data_status_job_run_idx
+  on public.daily_data_status (job_run_id);
+
+create index if not exists daily_data_status_user_date_idx
+  on public.daily_data_status (user_id, status_date desc);
+
+alter table public.daily_data_status enable row level security;
+
+revoke all on table public.daily_data_status from anon;
+grant select on table public.daily_data_status to authenticated;
+grant select, insert, update on table public.daily_data_status to service_role;
+
+drop policy if exists "Users can read their own daily data status" on public.daily_data_status;
+create policy "Users can read their own daily data status"
+  on public.daily_data_status for select to authenticated
+  using ((select auth.uid()) = user_id);
+
+create table if not exists public.daily_ai_conclusions (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  conclusion_date date not null,
+  job_run_id uuid references public.job_runs(id) on delete set null,
+  conclusion text not null check (char_length(trim(conclusion)) between 1 and 2_000),
+  details jsonb not null default '[]'::jsonb check (jsonb_typeof(details) = 'array'),
+  source text not null default 'daily_batch' check (source in ('daily_batch', 'manual')),
+  generated_at timestamptz not null default now(),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (user_id, conclusion_date)
+);
+
+create index if not exists daily_ai_conclusions_user_date_idx
+  on public.daily_ai_conclusions (user_id, conclusion_date desc);
+
+create index if not exists daily_ai_conclusions_job_run_idx
+  on public.daily_ai_conclusions (job_run_id);
+
+alter table public.daily_ai_conclusions enable row level security;
+
+revoke all on table public.daily_ai_conclusions from anon;
+grant select on table public.daily_ai_conclusions to authenticated;
+grant select, insert, update on table public.daily_ai_conclusions to service_role;
+
+drop policy if exists "Users can read their own daily AI conclusions" on public.daily_ai_conclusions;
+create policy "Users can read their own daily AI conclusions"
+  on public.daily_ai_conclusions for select to authenticated
+  using ((select auth.uid()) = user_id);
 
 create table if not exists public.journal_entries (
   id uuid primary key default gen_random_uuid(),
@@ -460,3 +1483,144 @@ drop policy if exists "Users can delete their own journal entries" on public.jou
 create policy "Users can delete their own journal entries"
   on public.journal_entries for delete to authenticated
   using ((select auth.uid()) = user_id);
+
+-- Account status is part of every personal-data policy. This also blocks an
+-- already-issued JWT from using the Data API after an account is disabled.
+drop policy if exists "Users can read their own portfolio" on public.portfolios;
+create policy "Users can read their own portfolio"
+  on public.portfolios for select to authenticated
+  using ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can create their own portfolio" on public.portfolios;
+create policy "Users can create their own portfolio"
+  on public.portfolios for insert to authenticated
+  with check ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can read their own baseline versions" on public.portfolio_baseline_versions;
+create policy "Users can read their own baseline versions"
+  on public.portfolio_baseline_versions for select to authenticated
+  using ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can read their own ledger snapshots" on public.portfolio_ledger_snapshots;
+create policy "Users can read their own ledger snapshots"
+  on public.portfolio_ledger_snapshots for select to authenticated
+  using ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can update their own portfolio" on public.portfolios;
+create policy "Users can update their own portfolio"
+  on public.portfolios for update to authenticated
+  using ((select auth.uid()) = user_id and public.is_active_account())
+  with check ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can read their own trades" on public.trades;
+create policy "Users can read their own trades"
+  on public.trades for select to authenticated
+  using (
+    (select auth.uid()) = user_id
+    and public.is_active_account()
+    and exists (
+      select 1 from public.portfolios
+      where portfolios.id = trades.portfolio_id
+        and portfolios.user_id = (select auth.uid())
+    )
+  );
+
+drop policy if exists "Users can create their own trades" on public.trades;
+create policy "Users can create their own trades"
+  on public.trades for insert to authenticated
+  with check (
+    (select auth.uid()) = user_id
+    and public.is_active_account()
+    and exists (
+      select 1 from public.portfolios
+      where portfolios.id = trades.portfolio_id
+        and portfolios.user_id = (select auth.uid())
+    )
+  );
+
+drop policy if exists "Users can read their own goals" on public.goals;
+create policy "Users can read their own goals"
+  on public.goals for select to authenticated
+  using ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can create their own goals" on public.goals;
+create policy "Users can create their own goals"
+  on public.goals for insert to authenticated
+  with check ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can update their own goals" on public.goals;
+create policy "Users can update their own goals"
+  on public.goals for update to authenticated
+  using ((select auth.uid()) = user_id and public.is_active_account())
+  with check ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can delete their own goals" on public.goals;
+create policy "Users can delete their own goals"
+  on public.goals for delete to authenticated
+  using ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can read their own watch conditions" on public.watch_conditions;
+create policy "Users can read their own watch conditions"
+  on public.watch_conditions for select to authenticated
+  using ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can create their own watch conditions" on public.watch_conditions;
+create policy "Users can create their own watch conditions"
+  on public.watch_conditions for insert to authenticated
+  with check ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can update their own watch conditions" on public.watch_conditions;
+create policy "Users can update their own watch conditions"
+  on public.watch_conditions for update to authenticated
+  using ((select auth.uid()) = user_id and public.is_active_account())
+  with check ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can delete ended watch conditions" on public.watch_conditions;
+create policy "Users can delete ended watch conditions"
+  on public.watch_conditions for delete to authenticated
+  using (
+    (select auth.uid()) = user_id
+    and public.is_active_account()
+    and lifecycle_state = 'ended'
+  );
+
+drop policy if exists "Users can read their own daily asset snapshots" on public.daily_asset_snapshots;
+create policy "Users can read their own daily asset snapshots"
+  on public.daily_asset_snapshots for select to authenticated
+  using ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can create their own daily asset snapshots" on public.daily_asset_snapshots;
+create policy "Users can create their own daily asset snapshots"
+  on public.daily_asset_snapshots for insert to authenticated
+  with check ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can read their own daily data status" on public.daily_data_status;
+create policy "Users can read their own daily data status"
+  on public.daily_data_status for select to authenticated
+  using ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can read their own daily AI conclusions" on public.daily_ai_conclusions;
+create policy "Users can read their own daily AI conclusions"
+  on public.daily_ai_conclusions for select to authenticated
+  using ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can read their own journal entries" on public.journal_entries;
+create policy "Users can read their own journal entries"
+  on public.journal_entries for select to authenticated
+  using ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can create their own journal entries" on public.journal_entries;
+create policy "Users can create their own journal entries"
+  on public.journal_entries for insert to authenticated
+  with check ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can update their own journal entries" on public.journal_entries;
+create policy "Users can update their own journal entries"
+  on public.journal_entries for update to authenticated
+  using ((select auth.uid()) = user_id and public.is_active_account())
+  with check ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can delete their own journal entries" on public.journal_entries;
+create policy "Users can delete their own journal entries"
+  on public.journal_entries for delete to authenticated
+  using ((select auth.uid()) = user_id and public.is_active_account());

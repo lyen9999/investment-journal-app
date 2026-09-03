@@ -168,3 +168,49 @@ I worked on an AI-assisted development iteration for a Nuxt investment journal.
 - 提交行情與資產快照調整，並新增分頁路由、共用 UI、轉場效果、模組順序調整與行情 API 限流。
 - `npm run check:portfolio`、`npm run build` 均通過；行情完整性、rate limit 和元件已納入檢查或 production build。
 - 外部行情、Supabase、登入與瀏覽器流程仍待驗證；目前工作樹還有未提交變更，限流也只適合單機 MVP。
+
+## 2026-09-01
+### 原始紀錄（自動整理）
+- 完成：提交 `56b263f feat: polish dashboard and harden market data`，整理 dashboard 介面，加入共用 Badge／Button／Card 元件與路由捲動行為，並強化行情資料完整性判定與 process-local rate limit。
+- 原因：原因未記錄。
+- 結果／證據：commit 已完成；目前工作樹的 `npm run check:portfolio` 與 `npm run build` 均通過，但這兩項驗證包含 9/2 的後續未提交變更，9/1 狀態未單獨回溯驗證。外部行情、Supabase、登入與瀏覽器流程仍待驗證。
+- 下一步／未解決：針對 dashboard、行情錯誤／限流路徑與實際登入流程做瀏覽器驗證；確認外部 provider 的 live 行為。
+- AI 協作：本日對話沒有 app 功能的需求拆解、提示、取捨或修改紀錄；AI 只依 commit、diff 與驗證輸出整理，不把結果推論成使用者的 coding 能力。
+
+### 每日摘要（AI 生成）
+- 完成 dashboard 介面整理、共用 UI 元件與路由捲動設定，並以 commit `56b263f` 留下可追溯交付紀錄。
+- 行情 API 補上完整資料判定與請求限流；目前工作樹執行的檢查與 production build 均通過。
+- 外部行情、Supabase、登入與瀏覽器流程尚未單獨驗證，後續需補 live 與手動流程檢查。
+
+## 2026-09-02
+### 原始紀錄（自動整理）
+- 完成：進行中／未提交新增市場背景資料層與 UI，從 TWSE／FRED／Yahoo Finance 依序取得台灣加權指數、S&P 500 與 VIX；加入每日共享快照、來源／日期／不可用狀態、前一交易日比較、server-side 保存金鑰、更新限流，以及 Supabase RLS／權限與設定文件。
+- 原因：原因未記錄。
+- 結果／證據：`npm run check:portfolio`、`npm run build` 與 `git diff --check` 均通過；檢查包含快照合併、完整性與來源優先序。工作樹仍有未提交修改；外部 provider、Supabase SQL 實際執行、登入與瀏覽器流程仍待驗證。
+- 下一步／未解決：執行最新 Supabase 設定並確認 server-only key；補做三組市場資料來源的 live fallback、共享快照讀寫、更新限流與 UI 錯誤狀態驗證。
+- AI 協作：本日對話沒有 app 功能的需求拆解、提示、取捨或修改紀錄；AI 只檢查 repo、diff、commit 與既有驗證指令並整理日誌，不把實作直接歸因於使用者能力。
+
+### 每日摘要（AI 生成）
+- 進行中／未提交新增市場背景功能，整合 TWSE、FRED 與 Yahoo Finance，並顯示指標日期、來源、變化與不可用狀態。
+- 以每日共享快照、server-only 保存金鑰、RLS 權限與雙層更新限流，降低外部來源失敗或重複刷新造成的風險。
+- `check:portfolio`、`build` 與 diff 檢查通過；live provider、Supabase 與瀏覽器流程仍待驗證。
+
+## 2026-09-03
+### 原始紀錄（自動整理）
+- 完成：進行中／未提交的變更包含帳號／管理者 API 與工作台、USD/TWD 匯率來源與每日保存、交易版本／作廢／快照、每日批次 endpoint 與 GitHub Actions 08:30（台灣時間）排程；批次以 `job_runs`、`daily_data_status` 與 `daily_ai_conclusions` 留下可追蹤狀態。
+- 原因：依 `docs/account-admin-mvp.md` 分離帳號管理與個人投資內容；每日批次則讓行情、資產快照與中性 AI 結論不依賴使用者當下開啟頁面，且能追蹤不完整資料、失敗與重跑狀態。其他改動原因未記錄。
+- 結果／證據：`npm run check:portfolio`、`npm run check:account`、`npm run build` 與 `git diff --check` 均通過。檢查涵蓋帳號輸入規則、匯率／快照解析、交易狀態、批次狀態與行情完整性；production build 已包含帳號、管理者、匯率與每日批次路由。build 有 Vite chunk 大小警告；目前工作樹仍有多個修改與未追蹤檔案，尚未提交。
+- 下一步／未解決：執行最新 `supabase/setup.sql` 並驗證 RLS、停用帳號與最後管理者保護；設定 `NUXT_DAILY_BATCH_SECRET`、`NUXT_SUPABASE_SERVICE_ROLE_KEY` 與 GitHub Secrets，手動觸發 workflow，補做 Google Auth、外部行情／匯率／Gemini、批次讀寫與瀏覽器流程驗證。
+- AI 協作：本日對話只有自動回報與 repo 檢查，沒有功能需求提示、使用者取捨或修改紀錄；AI 只整理規格、diff、測試與 build 證據，不把實作直接歸因於使用者能力。AI 結論仍限定為中性資料整理，不提供買賣建議。
+
+### 每日摘要（AI 生成）
+- 進行中／未提交新增帳號／管理者工作台、匯率保存、交易版本與每日批次，並將行情、快照與中性 AI 結論的狀態留在可追蹤資料表。
+- `npm run check:portfolio`、`npm run check:account`、`npm run build` 與 `git diff --check` 通過；build 只留下 Vite chunk 偏大的警告，沒有編譯錯誤。
+- 尚未執行最新 Supabase SQL、GitHub workflow、Google Auth、外部 provider 與瀏覽器流程；secrets 和部署環境仍待設定與驗證。
+
+### 原始紀錄（交易完整性）
+- 完成：依確認後的邊界加入可修正的起算資產版本、交易版本、可恢復的作廢狀態，以及每次變更的完整投資組合快照；交易頁保留「編輯」按鈕文字，刪除區改為 Danger Zone 下的「作廢」。
+- 原因：避免直接覆寫或刪除造成資產計算無法追溯；讓資料庫以有效交易重建結果，並用 ledger version 防止手機／電腦的舊畫面互相覆蓋。
+- 結果／證據：`npm run check:portfolio` 通過，涵蓋 superseded／voided 交易不參與重算；`npm run build` 與 `git diff --check` 通過。尚未在實際 Supabase 專案執行最新 SQL，因此 RPC、RLS、跨裝置衝突仍待 live 驗證。
+- 下一步／未解決：在 Supabase SQL Editor 執行最新 `supabase/setup.sql`，再手動驗證起算資產修正、交易編輯、作廢／恢復、變更紀錄與兩個裝置的版本衝突。
+- AI 協作：使用者以批次確認方式採用需求；保留「原因不必填寫」與「編輯按鈕文字不變」兩項取捨，未新增本階段以外的費用、股利、拆併股或匯入功能。

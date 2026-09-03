@@ -1,0 +1,532 @@
+import { timingSafeEqual } from 'node:crypto'
+import { createError, getHeader } from 'h3'
+import type { SupabaseClient } from '@supabase/supabase-js'
+import {
+  calculatePortfolioSummary,
+  holdingKey,
+  parsePortfolioState,
+  type PortfolioState,
+} from '../../../app/utils/portfolio'
+import { createMarketDatabaseClient } from '../../utils/market-background'
+import {
+  resolveDailyExchangeRate,
+} from '../../utils/exchange-rate'
+import type { ExchangeRateData } from '../../../app/utils/exchange-rate'
+import {
+  fetchMarketQuotes,
+  type QuoteRequest,
+} from '../../utils/quotes'
+import { buildQuoteMaps, dailyBatchStatus, missingQuoteKeys } from '../../utils/daily-batch'
+import {
+  generateTodayConclusion,
+  type TodayConclusionContext,
+  type TodayConclusionResult,
+} from '../../utils/today-conclusion'
+
+const JOB_NAME = 'investment-journal-daily-batch'
+
+type JobStatus = 'running' | 'success' | 'partial' | 'failed'
+type DataStageStatus = 'pending' | 'success' | 'partial' | 'failed' | 'skipped'
+
+interface JobRunRow {
+  id: string
+  job_name: string
+  run_date: string
+  status: JobStatus
+  started_at: string
+  finished_at: string | null
+  processed_count: number
+  success_count: number
+  partial_count: number
+  failed_count: number
+  error_message: string | null
+}
+
+interface PortfolioRow {
+  user_id: string
+  state: unknown
+}
+
+interface ParsedPortfolio {
+  userId: string
+  state: PortfolioState
+}
+
+interface InvalidPortfolio {
+  userId: string
+  message: string
+}
+
+interface DailyStatusInput {
+  userId: string
+  statusDate: string
+  jobRunId: string
+  overallStatus: Exclude<JobStatus, 'running'> | 'pending'
+  quoteStatus: DataStageStatus
+  snapshotStatus: DataStageStatus
+  conclusionStatus: DataStageStatus
+  missingSymbols: string[]
+  quoteDataDates: Record<string, string>
+  quoteSources: Record<string, string>
+  message: string | null
+}
+
+function taipeiDate(now = new Date()): string {
+  return new Intl.DateTimeFormat('en-CA', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    timeZone: 'Asia/Taipei',
+  }).format(now)
+}
+
+function matchesSecret(provided: string, expected: string): boolean {
+  const providedBytes = Buffer.from(provided)
+  const expectedBytes = Buffer.from(expected)
+  return providedBytes.length === expectedBytes.length && timingSafeEqual(providedBytes, expectedBytes)
+}
+
+function errorMessage(error: unknown): string {
+  return (error instanceof Error ? error.message : '未知錯誤').slice(0, 500)
+}
+
+function toNumber(value: number): number {
+  return Math.round(value * 100) / 100
+}
+
+async function beginJobRun(
+  client: SupabaseClient,
+  runDate: string,
+): Promise<{ state: 'started' | 'success' | 'running'; row: JobRunRow }> {
+  const { data, error } = await client.rpc('claim_daily_job_run', {
+    p_job_name: JOB_NAME,
+    p_run_date: runDate,
+  })
+
+  if (error) throw error
+
+  const claim = data as {
+    state?: 'started' | 'success' | 'running'
+    job_run?: JobRunRow
+  } | null
+  if (!claim?.state || !claim.job_run?.id) {
+    throw new Error('Supabase 未回傳每日批次 JobRun')
+  }
+
+  return { state: claim.state, row: claim.job_run }
+}
+
+async function finishJobRun(
+  client: SupabaseClient,
+  jobRunId: string,
+  status: Exclude<JobStatus, 'running'>,
+  counts: { processed: number; success: number; partial: number; failed: number },
+  errorMessageValue: string | null,
+): Promise<void> {
+  const { error } = await client
+    .from('job_runs')
+    .update({
+      status,
+      finished_at: new Date().toISOString(),
+      processed_count: counts.processed,
+      success_count: counts.success,
+      partial_count: counts.partial,
+      failed_count: counts.failed,
+      error_message: errorMessageValue,
+    })
+    .eq('id', jobRunId)
+
+  if (error) throw error
+}
+
+async function saveDailyStatus(
+  client: SupabaseClient,
+  input: DailyStatusInput,
+): Promise<void> {
+  const { error } = await client
+    .from('daily_data_status')
+    .upsert({
+      user_id: input.userId,
+      status_date: input.statusDate,
+      job_run_id: input.jobRunId,
+      overall_status: input.overallStatus,
+      quote_status: input.quoteStatus,
+      snapshot_status: input.snapshotStatus,
+      conclusion_status: input.conclusionStatus,
+      missing_symbols: input.missingSymbols,
+      quote_data_dates: input.quoteDataDates,
+      quote_sources: input.quoteSources,
+      message: input.message,
+      updated_at: new Date().toISOString(),
+    }, { onConflict: 'user_id,status_date' })
+
+  if (error) throw error
+}
+
+async function saveAssetSnapshot(
+  client: SupabaseClient,
+  userId: string,
+  snapshotDate: string,
+  summary: ReturnType<typeof calculatePortfolioSummary>,
+  sources: Record<string, string>,
+  exchangeRate: ExchangeRateData | null,
+): Promise<void> {
+  const sourceLabels = [...new Set(Object.values(sources))]
+  const source = sourceLabels.length > 0
+    ? `${sourceLabels.join('、')}＋每日批次`
+    : '每日批次（無持股）'
+  const { error } = await client
+    .from('daily_asset_snapshots')
+    .upsert({
+      user_id: userId,
+      snapshot_date: snapshotDate,
+      base_currency: 'TWD',
+      ...(exchangeRate
+        ? {
+            usd_to_twd: exchangeRate.usdToTwd,
+            exchange_rate_date: exchangeRate.rateDate,
+            exchange_rate_source: exchangeRate.source,
+          }
+        : {}),
+      total_value: toNumber(summary.totalValue),
+      total_unrealized_pnl: toNumber(summary.totalUnrealizedPnl),
+      stock_value: toNumber(summary.stockValue),
+      cash_value: toNumber(summary.cashValue),
+      source,
+    }, { onConflict: 'user_id,snapshot_date' })
+
+  if (error) throw error
+}
+
+async function saveConclusion(
+  client: SupabaseClient,
+  userId: string,
+  conclusionDate: string,
+  jobRunId: string,
+  result: TodayConclusionResult,
+): Promise<void> {
+  const { error } = await client
+    .from('daily_ai_conclusions')
+    .upsert({
+      user_id: userId,
+      conclusion_date: conclusionDate,
+      job_run_id: jobRunId,
+      conclusion: result.conclusion.trim(),
+      details: result.details,
+      source: 'daily_batch',
+      generated_at: result.generatedAt,
+      updated_at: new Date().toISOString(),
+    }, { onConflict: 'user_id,conclusion_date' })
+
+  if (error) throw error
+}
+
+function conclusionContext(
+  summary: ReturnType<typeof calculatePortfolioSummary>,
+  quoteUpdatedAt: string,
+): TodayConclusionContext {
+  return {
+    displayCurrency: summary.displayCurrency,
+    totalValue: summary.totalValue,
+    stockAllocation: summary.stockAllocation,
+    cashAllocation: summary.cashAllocation,
+    holdings: summary.holdings.map((holding) => ({
+      market: holding.market,
+      symbol: holding.symbol,
+      marketValue: holding.marketValue,
+      unrealizedPnl: holding.unrealizedPnl,
+      allocation: holding.allocation,
+    })),
+    quoteUpdatedAt,
+  }
+}
+
+export default defineEventHandler(async (event) => {
+  const config = useRuntimeConfig(event)
+  const expectedSecret = config.dailyBatchSecret
+  const providedSecret = getHeader(event, 'x-daily-batch-secret') ?? ''
+
+  if (!expectedSecret) {
+    throw createError({ statusCode: 503, statusMessage: '尚未設定每日批次 secret' })
+  }
+  if (!matchesSecret(providedSecret, expectedSecret)) {
+    throw createError({ statusCode: 401, statusMessage: '每日批次驗證失敗' })
+  }
+
+  const client = createMarketDatabaseClient(event, true)
+  if (!client) {
+    throw createError({ statusCode: 503, statusMessage: '尚未設定每日批次所需的 Supabase server key' })
+  }
+
+  const { data: settings, error: settingsError } = await client
+    .from('system_settings')
+    .select('daily_batch_enabled')
+    .eq('id', true)
+    .maybeSingle()
+  if (settingsError) {
+    throw createError({ statusCode: 503, statusMessage: '系統設定尚未準備好，請先執行最新的 Supabase 設定 SQL' })
+  }
+  if (settings?.daily_batch_enabled === false) {
+    return { skipped: true, reason: 'daily_batch_disabled' }
+  }
+
+  const runDate = taipeiDate()
+  const started = await beginJobRun(client, runDate)
+  if (started.state === 'success') {
+    return { jobRun: started.row, reused: true }
+  }
+  if (started.state === 'running') {
+    throw createError({ statusCode: 409, statusMessage: '今天的每日批次正在執行中' })
+  }
+
+  const counts = { processed: 0, success: 0, partial: 0, failed: 0 }
+
+  try {
+    const { data, error } = await client
+      .from('portfolios')
+      .select('user_id, state')
+      .not('initial_state', 'is', null)
+
+    if (error) throw error
+
+    const portfolios = (data ?? []) as PortfolioRow[]
+    const pendingUpdatedAt = new Date().toISOString()
+    if (portfolios.length > 0) {
+      const { error: pendingError } = await client
+        .from('daily_data_status')
+        .upsert(portfolios.map((portfolio) => ({
+          user_id: portfolio.user_id,
+          status_date: runDate,
+          job_run_id: started.row.id,
+          overall_status: 'pending',
+          quote_status: 'pending',
+          snapshot_status: 'pending',
+          conclusion_status: 'pending',
+          missing_symbols: [],
+          quote_data_dates: {},
+          quote_sources: {},
+          message: null,
+          updated_at: pendingUpdatedAt,
+        })), { onConflict: 'user_id,status_date' })
+      if (pendingError) throw pendingError
+    }
+
+    const parsed: ParsedPortfolio[] = []
+    const invalid: InvalidPortfolio[] = []
+    for (const portfolio of portfolios) {
+      try {
+        parsed.push({ userId: portfolio.user_id, state: parsePortfolioState(portfolio.state) })
+      } catch (error) {
+        invalid.push({ userId: portfolio.user_id, message: errorMessage(error) })
+      }
+    }
+
+    const quoteRequests = [...new Map(
+      parsed.flatMap(({ state }) => state.holdings.map((holding) => {
+        const key = holdingKey(holding.market, holding.symbol)
+        return [key, { market: holding.market, symbol: holding.symbol } satisfies QuoteRequest] as const
+      })),
+    ).values()]
+    const quoteResults = await fetchMarketQuotes(quoteRequests, {
+      fugleApiKey: config.fugleApiKey,
+      finmindToken: config.finmindToken,
+      alphaVantageApiKey: config.alphaVantageApiKey,
+      fredApiKey: config.fredApiKey,
+    })
+    const quotes = new Map(quoteResults.map((result) => [result.key, result]))
+    const { prices, dataDates, sources } = buildQuoteMaps(quoteResults)
+    const fetchedAt = new Date().toISOString()
+    const parsedByUser = new Map(parsed.map((portfolio) => [portfolio.userId, portfolio]))
+    const invalidByUser = new Map(invalid.map((portfolio) => [portfolio.userId, portfolio]))
+    let exchangeRate: ExchangeRateData | null = null
+    let exchangeRateWarning: string | null = null
+    if (portfolios.length > 0) {
+      try {
+        const resolved = await resolveDailyExchangeRate(client, runDate)
+        exchangeRate = resolved.data
+        exchangeRateWarning = resolved.warning ?? null
+      } catch {
+        exchangeRateWarning = '匯率目前無法取得，含美元資產的快照與 AI 結論暫不保存。'
+      }
+    }
+
+    // ponytail: sequential AI calls keep this personal MVP within provider limits; queue workers if user count grows.
+    for (const portfolio of portfolios) {
+      counts.processed += 1
+      const invalidPortfolio = invalidByUser.get(portfolio.user_id)
+      if (invalidPortfolio) {
+        counts.failed += 1
+        await saveDailyStatus(client, {
+          userId: portfolio.user_id,
+          statusDate: runDate,
+          jobRunId: started.row.id,
+          overallStatus: 'failed',
+          quoteStatus: 'failed',
+          snapshotStatus: 'skipped',
+          conclusionStatus: 'skipped',
+          missingSymbols: [],
+          quoteDataDates: {},
+          quoteSources: {},
+          message: invalidPortfolio.message,
+        })
+        continue
+      }
+
+      const parsedPortfolio = parsedByUser.get(portfolio.user_id)
+      if (!parsedPortfolio) {
+        counts.failed += 1
+        await saveDailyStatus(client, {
+          userId: portfolio.user_id,
+          statusDate: runDate,
+          jobRunId: started.row.id,
+          overallStatus: 'failed',
+          quoteStatus: 'failed',
+          snapshotStatus: 'skipped',
+          conclusionStatus: 'skipped',
+          missingSymbols: [],
+          quoteDataDates: {},
+          quoteSources: {},
+          message: '找不到可處理的投資組合資料',
+        })
+        continue
+      }
+
+      const state = parsedPortfolio.state
+      const userQuoteKeys = state.holdings.map((holding) => holdingKey(holding.market, holding.symbol))
+      const userDataDates = Object.fromEntries(
+        userQuoteKeys.filter((key) => dataDates[key]).map((key) => [key, dataDates[key]]),
+      )
+      const userSources = Object.fromEntries(
+        userQuoteKeys.filter((key) => sources[key]).map((key) => [key, sources[key]]),
+      )
+      const missingSymbols = missingQuoteKeys(state, quotes)
+
+      if (missingSymbols.length > 0) {
+        counts.partial += 1
+        await saveDailyStatus(client, {
+          userId: portfolio.user_id,
+          statusDate: runDate,
+          jobRunId: started.row.id,
+          overallStatus: 'partial',
+          quoteStatus: 'partial',
+          snapshotStatus: 'skipped',
+          conclusionStatus: 'skipped',
+          missingSymbols,
+          quoteDataDates: userDataDates,
+          quoteSources: userSources,
+          message: `行情資料不完整，暫不保存資產快照與 AI 結論：${missingSymbols.join('、')}`,
+        })
+        continue
+      }
+
+      const hasForeignCurrency = state.cash.USD > 0 || state.holdings.some((holding) => holding.currency === 'USD')
+      if (hasForeignCurrency && !exchangeRate) {
+        counts.partial += 1
+        await saveDailyStatus(client, {
+          userId: portfolio.user_id,
+          statusDate: runDate,
+          jobRunId: started.row.id,
+          overallStatus: 'partial',
+          quoteStatus: 'success',
+          snapshotStatus: 'skipped',
+          conclusionStatus: 'skipped',
+          missingSymbols: [],
+          quoteDataDates: userDataDates,
+          quoteSources: userSources,
+          message: exchangeRateWarning ?? '匯率目前無法取得，含美元資產的快照與 AI 結論暫不保存。',
+        })
+        continue
+      }
+
+      const summary = calculatePortfolioSummary(state, {
+        displayCurrency: 'TWD',
+        prices,
+        usdToTwd: exchangeRate?.usdToTwd ?? 1,
+      })
+
+      try {
+        await saveAssetSnapshot(client, portfolio.user_id, runDate, summary, userSources, exchangeRate)
+      } catch (error) {
+        counts.failed += 1
+        await saveDailyStatus(client, {
+          userId: portfolio.user_id,
+          statusDate: runDate,
+          jobRunId: started.row.id,
+          overallStatus: 'failed',
+          quoteStatus: 'success',
+          snapshotStatus: 'failed',
+          conclusionStatus: 'skipped',
+          missingSymbols: [],
+          quoteDataDates: userDataDates,
+          quoteSources: userSources,
+          message: `資產快照保存失敗：${errorMessage(error)}`,
+        })
+        continue
+      }
+
+      try {
+        if (!config.geminiApiKey) throw new Error('尚未設定 Gemini API 金鑰')
+        const conclusion = await generateTodayConclusion(conclusionContext(summary, fetchedAt), {
+          apiKey: config.geminiApiKey,
+          model: config.geminiModel || 'gemini-2.5-flash',
+        })
+        await saveConclusion(client, portfolio.user_id, runDate, started.row.id, conclusion)
+        const rateWarning = hasForeignCurrency ? exchangeRateWarning : null
+        if (rateWarning) counts.partial += 1
+        else counts.success += 1
+        await saveDailyStatus(client, {
+          userId: portfolio.user_id,
+          statusDate: runDate,
+          jobRunId: started.row.id,
+          overallStatus: rateWarning ? 'partial' : 'success',
+          quoteStatus: 'success',
+          snapshotStatus: 'success',
+          conclusionStatus: 'success',
+          missingSymbols: [],
+          quoteDataDates: userDataDates,
+          quoteSources: userSources,
+          message: rateWarning,
+        })
+      } catch (error) {
+        counts.partial += 1
+        await saveDailyStatus(client, {
+          userId: portfolio.user_id,
+          statusDate: runDate,
+          jobRunId: started.row.id,
+          overallStatus: 'partial',
+          quoteStatus: 'success',
+          snapshotStatus: 'success',
+          conclusionStatus: 'failed',
+          missingSymbols: [],
+          quoteDataDates: userDataDates,
+          quoteSources: userSources,
+          message: [
+            exchangeRateWarning && hasForeignCurrency ? exchangeRateWarning : null,
+            `AI 結論未保存：${errorMessage(error)}`,
+          ].filter(Boolean).join('；'),
+        })
+      }
+    }
+
+    const status: Exclude<JobStatus, 'running'> = dailyBatchStatus(counts)
+    await finishJobRun(client, started.row.id, status, counts, null)
+
+    return {
+      jobRun: {
+        ...started.row,
+        status,
+        finished_at: new Date().toISOString(),
+        processed_count: counts.processed,
+        success_count: counts.success,
+        partial_count: counts.partial,
+        failed_count: counts.failed,
+        error_message: null,
+      },
+      reused: false,
+    }
+  } catch (error) {
+    const message = errorMessage(error)
+    await finishJobRun(client, started.row.id, 'failed', counts, message).catch(() => undefined)
+    throw createError({ statusCode: 502, statusMessage: '每日批次執行失敗' })
+  }
+})

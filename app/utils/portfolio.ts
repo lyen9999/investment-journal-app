@@ -1,6 +1,7 @@
 export type Currency = 'TWD' | 'USD'
 export type Market = 'TW' | 'US'
 export type TradeSide = 'buy' | 'sell'
+export type TransactionStatus = 'active' | 'superseded' | 'voided'
 
 export interface Holding {
   market: Market
@@ -28,6 +29,12 @@ export interface TransactionRecord extends Trade {
   id: string
   occurredAt: string
   createdAt: string
+  status?: TransactionStatus
+  transactionGroupId?: string
+  version?: number
+  previousVersionId?: string | null
+  voidedAt?: string | null
+  voidReason?: string | null
 }
 
 export interface TradeDraft {
@@ -103,6 +110,8 @@ export function parsePortfolioState(value: unknown): PortfolioState {
       typeof holding.symbol !== 'string' ||
       !holding.symbol.trim() ||
       (holding.currency !== 'TWD' && holding.currency !== 'USD') ||
+      (holding.market === 'TW' && holding.currency !== 'TWD') ||
+      (holding.market === 'US' && holding.currency !== 'USD') ||
       typeof holding.quantity !== 'number' ||
       typeof holding.averageCost !== 'number'
     ) {
@@ -218,6 +227,7 @@ export function replayTrades(
   transactions: TransactionRecord[],
 ): PortfolioState {
   return [...transactions]
+    .filter((transaction) => transaction.status !== 'superseded' && transaction.status !== 'voided')
     .sort((left, right) =>
       left.occurredAt.localeCompare(right.occurredAt) ||
       left.createdAt.localeCompare(right.createdAt) ||
@@ -311,7 +321,7 @@ export function holdingKey(market: Market, symbol: string): string {
   return `${market}:${symbol.trim().toUpperCase()}`
 }
 
-function convertAmount(
+export function convertAmount(
   amount: number,
   from: Currency,
   to: Currency,

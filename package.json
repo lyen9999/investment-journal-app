@@ -8,7 +8,8 @@
     "generate": "nuxt generate",
     "preview": "nuxt preview",
     "postinstall": "nuxt prepare",
-    "check:portfolio": "node --experimental-strip-types scripts/check-portfolio.ts"
+    "check:portfolio": "node --experimental-strip-types scripts/check-portfolio.ts",
+    "check:account": "node --experimental-strip-types scripts/check-account.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.112.3",
