@@ -20,12 +20,19 @@ import {
 } from '../app/utils/watch-conditions.ts'
 import { parseAssetSnapshotRow } from '../app/utils/asset-snapshots.ts'
 import { parseExchangeRateData } from '../app/utils/exchange-rate.ts'
+import {
+  getDailyDataFreshness,
+  getTimestampFreshness,
+  isTimestampBefore,
+  NEWS_STALE_AFTER_MS,
+} from '../app/utils/data-freshness.ts'
 import { selectQuoteSources } from '../app/utils/market-sources.ts'
 import { parseDataDate, parsePrice, hasCompleteQuoteData } from '../server/utils/quotes.ts'
 import { createRateLimiter } from '../server/utils/rate-limit.ts'
 import {
   isCompleteMarketSnapshot,
   mergeMarketSnapshot,
+  parseMarketBreadthRow,
   toMarketBackgroundData,
   type MarketSnapshotRow,
 } from '../server/utils/market-background.ts'
@@ -39,6 +46,12 @@ assert.equal(parseDataDate('2026/08/27'), '2026-08-27')
 assert.equal(parseDataDate('1150827'), '2026-08-27')
 assert.equal(parsePrice('1,234.50'), 1234.5)
 assert.equal(parsePrice('--'), null)
+assert.deepEqual(parseMarketBreadthRow({ '出表日期': '1150904', '類型': '整體市場', '上漲': '1,020', '下跌': '640', '持平': 35 }), {
+  advancing: 1020,
+  declining: 640,
+  unchanged: 35,
+})
+assert.equal(parseMarketBreadthRow({ '上漲': '1,020', '下跌': '640' }), null)
 assert.deepEqual(
   parseExchangeRateData({
     snapshotDate: '2026-09-03',
@@ -61,6 +74,12 @@ assert.throws(
   () => parseExchangeRateData({ usdToTwd: 0, source: 'test' }),
   /匯率資料格式無效/,
 )
+const freshnessNow = new Date('2026-09-07T12:00:00.000Z')
+assert.equal(getDailyDataFreshness('2026-09-04', { now: freshnessNow }), 'fresh')
+assert.equal(getDailyDataFreshness('2026-09-03', { now: freshnessNow }), 'stale')
+assert.equal(getTimestampFreshness('2026-09-07T06:00:00.000Z', NEWS_STALE_AFTER_MS, freshnessNow.getTime()), 'fresh')
+assert.equal(getTimestampFreshness('2026-09-07T05:59:59.000Z', NEWS_STALE_AFTER_MS, freshnessNow.getTime()), 'stale')
+assert.equal(isTimestampBefore('2026-09-07T05:00:00.000Z', '2026-09-07T06:00:00.000Z'), true)
 assert.deepEqual(selectQuoteSources({ 'TW:2330': 'Fugle', 'US:VIXCLS': 'FRED' }, ['TW:2330']), { 'TW:2330': 'Fugle' })
 assert.equal(hasCompleteQuoteData({ key: 'TW:2330', price: 1_000, dataDate: '2026-08-27', source: 'Fugle' }), true)
 assert.equal(hasCompleteQuoteData({ key: 'TW:2330', price: 1_000, dataDate: null, source: 'Fugle' }), false)
@@ -94,10 +113,21 @@ const marketSnapshot: MarketSnapshotRow = {
   sp500_data_date: null,
   sp500_source: null,
   sp500_status: 'unavailable',
+  nasdaq100_value: 21_000,
+  nasdaq100_data_date: '2026-09-01',
+  nasdaq100_source: 'yahoo',
+  nasdaq100_status: 'ok',
   vix_value: 18.2,
   vix_data_date: '2026-09-01',
   vix_source: 'fred',
   vix_status: 'ok',
+  breadth_net: 380,
+  breadth_advancing: 1020,
+  breadth_declining: 640,
+  breadth_unchanged: 35,
+  breadth_data_date: '2026-09-01',
+  breadth_source: 'twse',
+  breadth_status: 'ok',
 }
 const upgradedMarketSnapshot = mergeMarketSnapshot(
   marketSnapshot,
@@ -123,6 +153,8 @@ const marketData = toMarketBackgroundData(
 )
 assert.equal(marketData.indicators.taiwan.source, '臺灣證交所 OpenAPI')
 assert.equal(marketData.indicators.taiwan.change, 150)
+assert.deepEqual(marketData.indicators.breadth.breadth, { advancing: 1020, declining: 640, unchanged: 35 })
+assert.equal(marketData.indicators.breadth.value, 380)
 
 const rateLimiter = createRateLimiter({ maxRequests: 2, windowMs: 1_000 })
 assert.equal(rateLimiter.check('test-client', 10_000).allowed, true)

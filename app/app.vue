@@ -29,6 +29,14 @@ import { useInvestmentSupabase } from './utils/supabase'
 import { normalizeGoalDraft, parseGoalRow } from './utils/goals'
 import { parseAssetSnapshotRow } from './utils/asset-snapshots'
 import { parseExchangeRateData, type ExchangeRateData } from './utils/exchange-rate'
+import {
+  AI_STALE_AFTER_MS,
+  getDailyDataFreshness,
+  getTimestampFreshness,
+  isDailyDataStale,
+  isTimestampBefore,
+  NEWS_STALE_AFTER_MS,
+} from './utils/data-freshness'
 import { selectQuoteSources } from './utils/market-sources'
 import { useMarketBackground } from './composables/useMarketBackground'
 import {
@@ -274,6 +282,7 @@ const {
   data: marketBackground,
   loading: marketBackgroundLoading,
   error: marketBackgroundError,
+  staleIndicators: marketBackgroundStaleIndicators,
   refresh: refreshMarketBackground,
 } = useMarketBackground()
 const currentUser = shallowRef<User | null>(null)
@@ -287,12 +296,14 @@ const dataLoading = shallowRef(false)
 const quoteLoading = shallowRef(false)
 const quoteError = shallowRef('')
 const quoteUpdatedAt = shallowRef('')
+const quoteDataDates = shallowRef<Record<string, string>>({})
 const quoteSources = shallowRef<Record<string, string>>({})
 const displayCurrency = shallowRef<Currency>('TWD')
 const savedDisplayCurrency = shallowRef<Currency>('TWD')
 const exchangeRate = shallowRef<ExchangeRateData | null>(null)
 const exchangeRateLoading = shallowRef(false)
 const exchangeRateError = shallowRef('')
+const exchangeRateAutoRefreshAttempted = shallowRef(false)
 const displayCurrencySaving = shallowRef(false)
 const displayCurrencyError = shallowRef('')
 const savingTrade = shallowRef(false)
@@ -574,6 +585,70 @@ const hasForeignCurrency = computed(() =>
 )
 
 const effectiveUsdToTwd = computed(() => exchangeRate.value?.usdToTwd ?? null)
+
+const quoteStaleKeys = computed(() => {
+  const keys = new Set(portfolio.value.holdings.map((holding) => holdingKey(holding.market, holding.symbol)))
+  return new Set([...keys].filter((key) => isDailyDataStale(quoteDataDates.value[key], {
+    timeZone: key.startsWith('US:') ? 'America/New_York' : 'Asia/Taipei',
+  })))
+})
+
+const quoteFreshnessMessage = computed(() => {
+  if (quoteStaleKeys.value.size === 0) return ''
+
+  const labels = [...quoteStaleKeys.value].map((key) => holdingNames[key] ?? key.split(':')[1] ?? key)
+  return `部分行情資料可能過舊：${labels.join('、')}。`
+})
+
+const exchangeRateStale = computed(() =>
+  Boolean(exchangeRate.value && isDailyDataStale(exchangeRate.value.rateDate)),
+)
+
+const newsFreshness = computed(() =>
+  getTimestampFreshness(newsFetchedAt.value, NEWS_STALE_AFTER_MS),
+)
+
+const newsSummaryStale = computed(() => {
+  if (!newsSummary.value.generatedAt) return newsArticles.value.length > 0
+
+  return getTimestampFreshness(newsSummary.value.generatedAt, AI_STALE_AFTER_MS) === 'stale' ||
+    isTimestampBefore(newsSummary.value.generatedAt, newsFetchedAt.value)
+})
+
+const newsFreshnessMessage = computed(() => {
+  if (newsFreshness.value === 'stale') return '新聞資料已超過 6 小時，可能不是最新消息。'
+  if (newsSummaryStale.value) return '新聞 AI 摘要可能過舊，請更新新聞後再閱讀。'
+  return ''
+})
+
+const newsNeedsRefresh = computed(() =>
+  newsFreshness.value === 'stale' || newsSummaryStale.value,
+)
+
+const latestExternalDataTimestamp = computed(() => [
+  quoteUpdatedAt.value,
+  exchangeRate.value?.fetchedAt ?? '',
+  newsFetchedAt.value,
+].filter(Boolean).sort().at(-1) ?? '')
+
+const todayConclusionStale = computed(() => {
+  if (!todayConclusion.value.generatedAt) return false
+
+  return getTimestampFreshness(todayConclusion.value.generatedAt, AI_STALE_AFTER_MS) === 'stale' ||
+    isTimestampBefore(todayConclusion.value.generatedAt, latestExternalDataTimestamp.value)
+})
+
+const todayConclusionSourcesStale = computed(() =>
+  quoteStaleKeys.value.size > 0 || exchangeRateStale.value || newsFreshness.value === 'stale',
+)
+
+const todayConclusionFreshnessMessage = computed(() => {
+  if (todayConclusionSourcesStale.value) return '資料仍有過舊項目，AI 今日結論暫不重新生成。'
+  if (todayConclusionStale.value) return '這份結論是根據較舊資料整理，更新資料後會重新生成。'
+  return ''
+})
+
+const portfolioRefreshLoading = computed(() => quoteLoading.value || exchangeRateLoading.value)
 
 const portfolioSummary = computed<PortfolioSummary | null>(() => {
   const usdToTwd = effectiveUsdToTwd.value
@@ -860,7 +935,9 @@ function resetPreviewState(): void {
   quoteLoading.value = false
   quoteError.value = ''
   quoteUpdatedAt.value = ''
+  quoteDataDates.value = {}
   quoteSources.value = {}
+  exchangeRateAutoRefreshAttempted.value = false
   journalEntries.value = []
   journalError.value = ''
   journalSuccess.value = ''
@@ -923,9 +1000,9 @@ function newsQueryForPortfolio(state: PortfolioState): string {
 }
 
 async function loadMarketPrices(state: PortfolioState): Promise<void> {
+  if (quoteLoading.value) return
+
   quoteError.value = ''
-  quoteUpdatedAt.value = ''
-  quoteSources.value = {}
 
   const symbolKeys = [...new Set([
     ...state.holdings.map((holding) => holdingKey(holding.market, holding.symbol)),
@@ -935,6 +1012,9 @@ async function loadMarketPrices(state: PortfolioState): Promise<void> {
 
   if (symbolKeys.length === 0) {
     marketPrices.value = pricesForPortfolio(state)
+    quoteDataDates.value = {}
+    quoteSources.value = {}
+    quoteUpdatedAt.value = ''
     return
   }
 
@@ -958,7 +1038,11 @@ async function loadMarketPrices(state: PortfolioState): Promise<void> {
       ...fallbackPrices,
       ...data.prices,
     }
-    quoteSources.value = selectQuoteSources(data.sources, holdingKeys)
+    quoteDataDates.value = { ...quoteDataDates.value, ...data.dataDates }
+    quoteSources.value = {
+      ...quoteSources.value,
+      ...selectQuoteSources(data.sources, holdingKeys),
+    }
     quoteUpdatedAt.value = data.fetchedAt
     if (data.failed.length > 0) {
       quoteError.value = '部分標的的最新價格暫時無法更新，畫面先使用最後可用價格。'
@@ -975,18 +1059,49 @@ async function loadMarketPrices(state: PortfolioState): Promise<void> {
   }
 }
 
-async function loadExchangeRate(): Promise<void> {
+async function requestExchangeRate(force: boolean): Promise<ExchangeRateData> {
+  const data = await $fetch<unknown>('/api/exchange-rate', {
+    query: force ? { refresh: '1' } : undefined,
+  })
+  return parseExchangeRateData(data)
+}
+
+async function loadExchangeRate(force = false): Promise<void> {
+  if (exchangeRateLoading.value) return
+
   exchangeRateLoading.value = true
   exchangeRateError.value = ''
 
   try {
-    const data = await $fetch<unknown>('/api/exchange-rate')
-    exchangeRate.value = parseExchangeRateData(data)
+    exchangeRate.value = await requestExchangeRate(force)
+    if (!force && !exchangeRateAutoRefreshAttempted.value && exchangeRateStale.value) {
+      exchangeRateAutoRefreshAttempted.value = true
+      exchangeRate.value = await requestExchangeRate(true)
+    }
   } catch {
     exchangeRateError.value = '匯率目前無法更新，會保留最後可用資料。'
   } finally {
     exchangeRateLoading.value = false
   }
+}
+
+async function refreshPortfolioData(): Promise<void> {
+  if (dataLoading.value || portfolioRefreshLoading.value) return
+
+  await Promise.all([
+    loadExchangeRate(true),
+    loadMarketPrices(portfolio.value),
+  ])
+  await loadTodayConclusion()
+}
+
+async function refreshNewsData(): Promise<void> {
+  await loadNewsSummary()
+  await loadTodayConclusion()
+}
+
+async function refreshTodayConclusion(): Promise<void> {
+  await loadTodayConclusion()
 }
 
 async function loadJournalEntries(userId: string): Promise<void> {
@@ -1070,6 +1185,12 @@ async function loadWatchConditions(userId: string): Promise<void> {
 
 async function loadTodayConclusion(): Promise<void> {
   if (!currentUser.value || !portfolioSummary.value) return
+  if (todayConclusionLoading.value) return
+
+  if (todayConclusionSourcesStale.value) {
+    todayConclusionError.value = todayConclusionFreshnessMessage.value
+    return
+  }
 
   todayConclusionLoading.value = true
   todayConclusionError.value = ''
@@ -1153,6 +1274,7 @@ async function loadDailyBatchState(userId: string): Promise<void> {
         conclusionDate: typeof saved.conclusion_date === 'string' ? saved.conclusion_date : undefined,
         source: saved.source === 'daily_batch' ? 'daily_batch' : 'manual',
       }
+      if (todayConclusionStale.value) await loadTodayConclusion()
     } else {
       await loadTodayConclusion()
     }
@@ -1166,6 +1288,8 @@ async function loadDailyBatchState(userId: string): Promise<void> {
 }
 
 async function loadNewsSummary(): Promise<void> {
+  if (newsLoading.value) return
+
   newsLoading.value = true
   newsError.value = ''
 
@@ -1355,8 +1479,8 @@ async function loadCloudPortfolio(userId: string): Promise<void> {
     await loadMarketPrices(portfolio.value)
     await refreshDailyAssetSnapshots(userId)
     await loadJournalEntries(userId)
-    await loadDailyBatchState(userId)
     await loadNewsSummary()
+    await loadDailyBatchState(userId)
   } catch (error) {
     authError.value = error instanceof Error ? error.message : '無法讀取 Supabase 資料'
   } finally {
@@ -2368,13 +2492,24 @@ onUnmounted(() => {
                 <h2 id="summary-title">AI 今日中性結論</h2>
               </div>
             </div>
-            <UiBadge variant="warm">中性整理</UiBadge>
+            <div class="summary-actions">
+              <button
+                v-if="currentUser"
+                class="portfolio-button"
+                type="button"
+                :disabled="todayConclusionLoading || dataLoading"
+                @click="refreshTodayConclusion"
+              >
+                {{ todayConclusionLoading ? '整理中…' : '重新整理' }}
+              </button>
+              <UiBadge variant="warm">中性整理</UiBadge>
+            </div>
           </div>
           <p v-if="todayConclusionLoading" class="summary-lead">正在整理你的今日資料…</p>
           <p v-else class="summary-lead">{{ todayConclusion.conclusion }}</p>
           <p v-if="dailyDataStatusError" class="summary-note summary-warning" role="status">{{ dailyDataStatusError }}</p>
           <p v-else-if="dailyDataStatus?.message" class="summary-note summary-warning" role="status">{{ dailyDataStatus.message }}</p>
-          <p v-else-if="todayConclusionError" class="summary-note summary-warning" role="status">{{ todayConclusionError }}</p>
+          <p v-else-if="todayConclusionError || todayConclusionFreshnessMessage" class="summary-note summary-warning" role="status">{{ todayConclusionError || todayConclusionFreshnessMessage }}</p>
           <p v-else class="summary-note">這裡只整理已更新的資料，不代表買賣建議。</p>
           <details v-if="todayConclusion.details.length > 0" class="summary-details">
             <summary>展開整理細節</summary>
@@ -2405,6 +2540,9 @@ onUnmounted(() => {
           :loading="newsLoading"
           :error="newsError"
           :fetched-at="newsFetchedAt"
+          :stale="newsNeedsRefresh"
+          :stale-message="newsFreshnessMessage"
+          @refresh="refreshNewsData"
           @dragstart="handleModuleDragStart('news', $event)"
           @dragover="handleModuleDragOver('news', $event)"
           @drop="handleModuleDrop('news', $event)"
@@ -2441,6 +2579,15 @@ onUnmounted(() => {
                 </div>
               </div>
               <div class="portfolio-actions">
+                <button
+                  v-if="currentUser"
+                  class="portfolio-button"
+                  type="button"
+                  :disabled="dataLoading || portfolioRefreshLoading"
+                  @click="refreshPortfolioData"
+                >
+                  {{ portfolioRefreshLoading ? '更新中…' : '更新資料' }}
+                </button>
                 <NuxtLink class="portfolio-button" to="/transactions">交易紀錄</NuxtLink>
                 <label class="currency-setting" for="display-currency">
                   <span>總額顯示</span>
@@ -2468,6 +2615,7 @@ onUnmounted(() => {
               <span v-if="exchangeRate && exchangeRate.warning" class="portfolio-rate-warning">{{ exchangeRate.warning }}</span>
             </div>
             <p v-if="exchangeRateError" class="data-warning" role="status">{{ exchangeRateError }}</p>
+            <p v-else-if="exchangeRateStale" class="data-warning" role="status">匯率資料日期較舊，可能不是最新換算基準。</p>
             <p v-if="displayCurrencyError" class="form-message form-message-error" role="alert">{{ displayCurrencyError }}</p>
 
             <p v-if="dataLoading" class="data-status" role="status">正在讀取你的雲端投資資料…</p>
@@ -2525,6 +2673,7 @@ onUnmounted(() => {
                     <strong>{{ holdingNames[holdingKey(holding.market, holding.symbol)] ?? holding.symbol }}</strong>
                     <span>{{ holding.symbol }} · 持有 {{ formatQuantity(holding.quantity) }} 股</span>
                     <span>現價 {{ formatMoney(holding.currentPrice, holding.currency) }} · 平均成本 {{ formatMoney(holding.averageCost, holding.currency) }}</span>
+                    <span v-if="quoteStaleKeys.has(holdingKey(holding.market, holding.symbol))" class="holding-warning">行情資料可能過舊</span>
                   </div>
                   <div class="holding-value">
                     <strong>{{ formatMoney(holding.marketValue, holding.currency) }}</strong>
@@ -2551,6 +2700,7 @@ onUnmounted(() => {
             </template>
             <p v-if="quoteLoading" class="data-status" role="status">正在更新最新價格…</p>
             <p v-else-if="quoteError" class="data-warning" role="status">{{ quoteError }}</p>
+            <p v-else-if="quoteFreshnessMessage" class="data-warning" role="status">{{ quoteFreshnessMessage }}</p>
             <p v-else-if="quoteUpdatedAt" class="footnote">行情更新於 {{ formatTransactionDate(quoteUpdatedAt) }}；來源：{{ quoteSourceLabel }}；收市後顯示最近一次可用價格。</p>
           </section>
 
@@ -2903,6 +3053,7 @@ onUnmounted(() => {
               :data="marketBackground"
               :loading="marketBackgroundLoading"
               :error="marketBackgroundError"
+              :stale-indicators="marketBackgroundStaleIndicators"
               @refresh="refreshMarketBackground"
             />
             <p class="footnote">市場背景提供指標與日期，不合併成單一市場分數。</p>
@@ -3240,6 +3391,14 @@ onUnmounted(() => {
       gap: 8px;
     }
 
+    .summary-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
     .portfolio-button {
       display: inline-flex;
       min-height: 25px;
@@ -3404,6 +3563,11 @@ onUnmounted(() => {
       color: var(--terracotta);
       font-size: 10px;
       line-height: 1.6;
+    }
+
+    .holding-warning {
+      color: var(--terracotta);
+      font-size: 9px;
     }
 
     .metric-label {

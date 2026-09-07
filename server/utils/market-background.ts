@@ -1,16 +1,18 @@
 import type { H3Event } from 'h3'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import type {
+  MarketBreadth,
   MarketBackgroundData,
   MarketIndicator,
   MarketIndicatorKey,
-} from '../../app/utils/market-background'
+} from '../../app/utils/market-background.ts'
+import { marketIndicatorKeys } from '../../app/utils/market-background.ts'
 import { parseDataDate, parsePrice } from './quotes.ts'
 
 export type MarketSnapshotStatus = 'ok' | 'unavailable'
 export type MarketSourceKey = 'twse' | 'fred' | 'yahoo'
 
-type NumericValue = number | string | null
+type NumericValue = number | string | null | undefined
 
 export interface MarketSnapshotRow {
   snapshot_date: string
@@ -23,16 +25,28 @@ export interface MarketSnapshotRow {
   sp500_data_date: string | null
   sp500_source: MarketSourceKey | string | null
   sp500_status: MarketSnapshotStatus | string
+  nasdaq100_value: NumericValue
+  nasdaq100_data_date: string | null
+  nasdaq100_source: MarketSourceKey | string | null
+  nasdaq100_status: MarketSnapshotStatus | string
   vix_value: NumericValue
   vix_data_date: string | null
   vix_source: MarketSourceKey | string | null
   vix_status: MarketSnapshotStatus | string
+  breadth_net: NumericValue
+  breadth_advancing: NumericValue
+  breadth_declining: NumericValue
+  breadth_unchanged: NumericValue
+  breadth_data_date: string | null
+  breadth_source: MarketSourceKey | string | null
+  breadth_status: MarketSnapshotStatus | string
 }
 
 interface MarketValue {
   value: number
   dataDate: string
   source: MarketSourceKey
+  breadth?: MarketBreadth
 }
 
 interface YahooChartResponse {
@@ -54,7 +68,7 @@ interface FredResponse {
 }
 
 const REQUEST_TIMEOUT = 8_000
-const MARKET_KEYS: MarketIndicatorKey[] = ['taiwan', 'sp500', 'vix']
+const MARKET_KEYS: MarketIndicatorKey[] = [...marketIndicatorKeys]
 
 export const MARKET_SOURCE_LABELS: Record<MarketSourceKey, string> = {
   twse: '臺灣證交所 OpenAPI',
@@ -66,12 +80,16 @@ const INDICATOR_META: Record<MarketIndicatorKey, { label: string; description: s
   taiwan: { label: '台灣加權指數', description: '台股大盤每日收盤位置。' },
   sp500: { label: 'S&P 500', description: '美國大型股市場每日收盤位置。' },
   vix: { label: 'VIX', description: '市場波動指標，不是買賣訊號。' },
+  nasdaq100: { label: 'Nasdaq 100', description: '美國大型科技與成長股市場每日收盤位置。' },
+  breadth: { label: '市場廣度 Breadth', description: '台股當日上漲、下跌與平盤家數。' },
 }
 
 const SNAPSHOT_FIELDS = {
   taiwan: { value: 'taiwan_value', date: 'taiwan_data_date', source: 'taiwan_source', status: 'taiwan_status' },
   sp500: { value: 'sp500_value', date: 'sp500_data_date', source: 'sp500_source', status: 'sp500_status' },
   vix: { value: 'vix_value', date: 'vix_data_date', source: 'vix_source', status: 'vix_status' },
+  nasdaq100: { value: 'nasdaq100_value', date: 'nasdaq100_data_date', source: 'nasdaq100_source', status: 'nasdaq100_status' },
+  breadth: { value: 'breadth_net', date: 'breadth_data_date', source: 'breadth_source', status: 'breadth_status' },
 } as const
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -113,20 +131,53 @@ function isCompletedDailyClose(timestamp: number, market: 'TW' | 'US'): boolean 
   return dataDate < now.date || (dataDate === now.date && now.minutes >= closeMinutes)
 }
 
-async function fetchTaiwanWeightedIndex(): Promise<MarketValue | null> {
+function parseCount(value: unknown): number | null {
+  if (value === null || value === undefined) return null
+  const count = Number(String(value).replaceAll(',', '').trim())
+  return Number.isSafeInteger(count) && count >= 0 ? count : null
+}
+
+export function parseMarketBreadthRow(row: Record<string, unknown> | undefined): MarketBreadth | null {
+  const advancing = parseCount(row?.['上漲'] ?? row?.['上漲家數'])
+  const declining = parseCount(row?.['下跌'] ?? row?.['下跌家數'])
+  const unchanged = parseCount(row?.['持平'] ?? row?.['持平家數'])
+  if (advancing === null || declining === null || unchanged === null) return null
+  return { advancing, declining, unchanged }
+}
+
+interface TaiwanMarketValues {
+  taiwan: MarketValue | null
+  breadth: MarketValue | null
+}
+
+async function fetchTaiwanMarketValues(): Promise<TaiwanMarketValues> {
   try {
-    const response = await $fetch<unknown>('https://openapi.twse.com.tw/v1/exchangeReport/MI_INDEX', {
-      timeout: REQUEST_TIMEOUT,
-    })
-    const row = (Array.isArray(response) ? response : [])
+    const [indexResponse, breadthResponse] = await Promise.all([
+      $fetch<unknown>('https://openapi.twse.com.tw/v1/exchangeReport/MI_INDEX', {
+        timeout: REQUEST_TIMEOUT,
+      }),
+      $fetch<unknown>('https://openapi.twse.com.tw/v1/opendata/twtazu_od', {
+        timeout: REQUEST_TIMEOUT,
+      }),
+    ])
+    const indexRow = (Array.isArray(indexResponse) ? indexResponse : [])
       .filter(isRecord)
       .find((item) => String(item['指數'] ?? '').includes('發行量加權'))
-    const value = parsePrice(row?.['收盤指數'])
-    const dataDate = parseDataDate(row?.['日期'] ?? row?.['Date'] ?? row?.['date'])
-    if (value === null || dataDate === null) return null
-    return { value, dataDate, source: 'twse' }
+    const breadthRow = (Array.isArray(breadthResponse) ? breadthResponse : [])
+      .filter(isRecord)
+      .find((item) => String(item['類型'] ?? '') === '整體市場')
+    const value = parsePrice(indexRow?.['收盤指數'])
+    const dataDate = parseDataDate(indexRow?.['日期'] ?? indexRow?.['Date'] ?? indexRow?.['date'])
+    const breadth = parseMarketBreadthRow(breadthRow)
+    const breadthDataDate = parseDataDate(breadthRow?.['出表日期'] ?? breadthRow?.['日期'])
+    return {
+      taiwan: value !== null && dataDate !== null ? { value, dataDate, source: 'twse' } : null,
+      breadth: breadth && breadthDataDate !== null
+        ? { value: breadth.advancing - breadth.declining, dataDate: breadthDataDate, source: 'twse', breadth }
+        : null,
+    }
   } catch {
-    return null
+    return { taiwan: null, breadth: null }
   }
 }
 
@@ -156,7 +207,7 @@ async function fetchFredSeries(seriesId: 'SP500' | 'VIXCLS', apiKey: string | un
   }
 }
 
-async function fetchYahooIndex(symbol: '^TWII' | '^GSPC' | '^VIX', market: 'TW' | 'US'): Promise<MarketValue | null> {
+async function fetchYahooIndex(symbol: '^TWII' | '^GSPC' | '^VIX' | '^NDX', market: 'TW' | 'US'): Promise<MarketValue | null> {
   try {
     const params = new URLSearchParams({
       range: '10d',
@@ -189,9 +240,15 @@ async function fetchYahooIndex(symbol: '^TWII' | '^GSPC' | '^VIX', market: 'TW' 
   }
 }
 
-async function fetchMarketValue(key: MarketIndicatorKey, fredApiKey: string | undefined): Promise<MarketValue | null> {
-  if (key === 'taiwan') return await fetchTaiwanWeightedIndex() ?? await fetchYahooIndex('^TWII', 'TW')
+async function fetchMarketValue(
+  key: MarketIndicatorKey,
+  fredApiKey: string | undefined,
+  taiwanValues: TaiwanMarketValues | null,
+): Promise<MarketValue | null> {
+  if (key === 'taiwan') return taiwanValues?.taiwan ?? await fetchYahooIndex('^TWII', 'TW')
+  if (key === 'breadth') return taiwanValues?.breadth ?? null
   if (key === 'sp500') return await fetchFredSeries('SP500', fredApiKey) ?? await fetchYahooIndex('^GSPC', 'US')
+  if (key === 'nasdaq100') return await fetchYahooIndex('^NDX', 'US')
   return await fetchFredSeries('VIXCLS', fredApiKey) ?? await fetchYahooIndex('^VIX', 'US')
 }
 
@@ -199,7 +256,15 @@ export async function fetchMarketBackgroundValues(
   keys: MarketIndicatorKey[],
   fredApiKey: string | undefined,
 ): Promise<Partial<Record<MarketIndicatorKey, MarketValue>>> {
-  const entries = await Promise.all(keys.map(async (key) => [key, await fetchMarketValue(key, fredApiKey)] as const))
+  const taiwanValuesPromise = keys.some((key) => key === 'taiwan' || key === 'breadth')
+    ? fetchTaiwanMarketValues()
+    : null
+  const entries = await Promise.all(keys.map(async (key) => {
+    const taiwanValues = taiwanValuesPromise && (key === 'taiwan' || key === 'breadth')
+      ? await taiwanValuesPromise
+      : null
+    return [key, await fetchMarketValue(key, fredApiKey, taiwanValues)] as const
+  }))
   return Object.fromEntries(entries.filter((entry): entry is [MarketIndicatorKey, MarketValue] => entry[1] !== null))
 }
 
@@ -215,10 +280,21 @@ function emptySnapshot(snapshotDate: string): MarketSnapshotRow {
     sp500_data_date: null,
     sp500_source: null,
     sp500_status: 'unavailable',
+    nasdaq100_value: null,
+    nasdaq100_data_date: null,
+    nasdaq100_source: null,
+    nasdaq100_status: 'unavailable',
     vix_value: null,
     vix_data_date: null,
     vix_source: null,
     vix_status: 'unavailable',
+    breadth_net: null,
+    breadth_advancing: null,
+    breadth_declining: null,
+    breadth_unchanged: null,
+    breadth_data_date: null,
+    breadth_source: null,
+    breadth_status: 'unavailable',
   }
 }
 
@@ -226,6 +302,11 @@ function toNumber(value: NumericValue): number | null {
   if (value === null || value === '' || value === undefined) return null
   const number = Number(value)
   return Number.isFinite(number) ? number : null
+}
+
+function toNonNegativeInteger(value: NumericValue): number | null {
+  const number = toNumber(value)
+  return number !== null && Number.isSafeInteger(number) && number >= 0 ? number : null
 }
 
 function sourcePriority(source: string | null): number {
@@ -242,6 +323,15 @@ function shouldReplaceIndicator(row: MarketSnapshotRow, key: MarketIndicatorKey,
   return sourcePriority(incoming.source) >= sourcePriority(typeof currentSource === 'string' ? currentSource : null)
 }
 
+function snapshotBreadth(row: MarketSnapshotRow): MarketBreadth | null {
+  const advancing = toNonNegativeInteger(row.breadth_advancing)
+  const declining = toNonNegativeInteger(row.breadth_declining)
+  const unchanged = toNonNegativeInteger(row.breadth_unchanged)
+  return advancing !== null && declining !== null && unchanged !== null
+    ? { advancing, declining, unchanged }
+    : null
+}
+
 export function mergeMarketSnapshot(
   existing: MarketSnapshotRow | null,
   snapshotDate: string,
@@ -253,12 +343,17 @@ export function mergeMarketSnapshot(
 
   for (const key of MARKET_KEYS) {
     const value = incoming[key]
-    if (!value || !shouldReplaceIndicator(row, key, value)) continue
+    if (!value || (key === 'breadth' && !value.breadth) || !shouldReplaceIndicator(row, key, value)) continue
     const fields = SNAPSHOT_FIELDS[key]
     row[fields.value] = value.value
     row[fields.date] = value.dataDate
     row[fields.source] = value.source
     row[fields.status] = 'ok'
+    if (key === 'breadth' && value.breadth) {
+      row.breadth_advancing = value.breadth.advancing
+      row.breadth_declining = value.breadth.declining
+      row.breadth_unchanged = value.breadth.unchanged
+    }
     changed = true
   }
 
@@ -268,12 +363,17 @@ export function mergeMarketSnapshot(
 
 export function isCompleteMarketIndicator(row: MarketSnapshotRow, key: MarketIndicatorKey): boolean {
   const fields = SNAPSHOT_FIELDS[key]
-  return row[fields.status] === 'ok' &&
+  const baseComplete = row[fields.status] === 'ok' &&
     toNumber(row[fields.value]) !== null &&
     typeof row[fields.date] === 'string' &&
     Boolean(row[fields.date]) &&
     typeof row[fields.source] === 'string' &&
     Boolean(row[fields.source]?.trim())
+  if (!baseComplete) return false
+  if (key !== 'breadth') return true
+
+  const breadth = snapshotBreadth(row)
+  return breadth !== null && toNumber(row.breadth_net) === breadth.advancing - breadth.declining
 }
 
 export function isCompleteMarketSnapshot(row: MarketSnapshotRow | null): boolean {
@@ -313,6 +413,7 @@ function buildIndicator(row: MarketSnapshotRow, rows: MarketSnapshotRow[], key: 
     dataDate: status === 'ok' ? dataDate : null,
     source: status === 'ok' && sourceKey ? MARKET_SOURCE_LABELS[sourceKey] ?? sourceKey : null,
     status,
+    breadth: status === 'ok' && key === 'breadth' ? snapshotBreadth(row) : null,
   }
 }
 

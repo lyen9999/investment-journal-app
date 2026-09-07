@@ -261,3 +261,15 @@ I worked on an AI-assisted development iteration for a Nuxt investment journal.
 **Result:** The system now has a traceable structure for daily processing and failure states, while keeping sensitive keys on the server and AI conclusions neutral. The result is an auditable implementation, not yet a claim of production readiness.
 
 **Reflection:** AI-assisted development is most useful when I keep the boundaries explicit, inspect the diff, and separate build evidence from real integration evidence. My next step is to complete live verification and document the review decisions before presenting this as a finished production feature.
+
+## 2026-09-07
+### 原始紀錄（自動整理）
+- 完成：補上市場背景 Nasdaq 100 與市場廣度 Breadth；Nasdaq 100 取 Yahoo Finance `^NDX`，Breadth 取臺灣證交所 `twtazu_od` 整體市場的上漲／下跌／平盤家數，快照保存淨廣度與三項家數。
+- 原因：原始規格要求五項市場背景指標，目前既有資料層只有台灣加權、S&P 500 與 VIX。
+- 結果／證據：新增市場快照欄位、完整性判定、前端指標列與 parser／merge 檢查；Supabase SQL 尚待在正確專案執行，外部來源與瀏覽器畫面仍待 live 驗證。
+- 下一步／未解決：執行最新 `supabase/setup.sql`，再手動更新市場背景並確認 Nasdaq 100、Breadth 的資料日期／來源／不可用狀態。
+
+### 每日摘要（AI 生成）
+- 補齊 Nasdaq 100 與市場廣度，Breadth 明確顯示上漲、下跌、平盤家數及淨值。
+- 沿用既有 server-side provider、每日快照、來源／日期與不可用狀態，不新增套件。
+- SQL、外部 provider 與瀏覽器 live 驗證尚未完成。

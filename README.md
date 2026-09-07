@@ -29,9 +29,11 @@ bun install
 - 市場背景台灣加權指數：臺灣證交所 MI_INDEX → Yahoo Finance `^TWII`
 - 市場背景 S&P 500：FRED `SP500` → Yahoo Finance `^GSPC`
 - 市場背景 VIX：FRED `VIXCLS` → Yahoo Finance `^VIX`
+- 市場背景 Nasdaq 100：Yahoo Finance `^NDX`
+- 市場背景市場廣度：臺灣證交所 `twtazu_od` 整體市場的上漲／下跌／平盤家數
 - USD/TWD 匯率：Frankfurter（ECB）→ ExchangeRate-API
 
-Yahoo Finance 與 TWSE 不需要金鑰；Fugle、Alpha Vantage、FRED 使用 `.env` 中的 API 金鑰，FinMind token 可選。市場背景每日保存到 `market_daily_snapshots`，USD/TWD 每日匯率保存到 `exchange_rate_daily_snapshots`，所有訪客可讀取，只有 server-side `NUXT_SUPABASE_SERVICE_ROLE_KEY` 可寫入。
+Yahoo Finance 與 TWSE 不需要金鑰；Fugle、Alpha Vantage、FRED 使用 `.env` 中的 API 金鑰，FinMind token 可選。市場廣度的「淨」數值為上漲家數減下跌家數，不作為買賣訊號。市場背景每日保存到 `market_daily_snapshots`，USD/TWD 每日匯率保存到 `exchange_rate_daily_snapshots`，所有訪客可讀取，只有 server-side `NUXT_SUPABASE_SERVICE_ROLE_KEY` 可寫入。
 
 投資組合總額、配置、現金換算與資產快照可顯示為 TWD 或 USD；個別持股價格、平均成本與交易紀錄維持原始幣別。每日資產快照以 TWD 保存當日基準值與當天匯率，歷史趨勢不會被今天的匯率改寫。
 

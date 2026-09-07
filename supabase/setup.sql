@@ -1281,12 +1281,163 @@ create table if not exists public.market_daily_snapshots (
   sp500_source text,
   sp500_status text not null default 'unavailable' check (sp500_status in ('ok', 'unavailable')),
   check (sp500_status = 'unavailable' or (sp500_value is not null and sp500_data_date is not null and sp500_source is not null)),
+  nasdaq100_value numeric(20, 4),
+  nasdaq100_data_date date,
+  nasdaq100_source text,
+  nasdaq100_status text not null default 'unavailable',
   vix_value numeric(20, 4) check (vix_value is null or vix_value > 0),
   vix_data_date date,
   vix_source text,
   vix_status text not null default 'unavailable' check (vix_status in ('ok', 'unavailable')),
-  check (vix_status = 'unavailable' or (vix_value is not null and vix_data_date is not null and vix_source is not null))
+  check (vix_status = 'unavailable' or (vix_value is not null and vix_data_date is not null and vix_source is not null)),
+  breadth_net numeric(20, 4),
+  breadth_advancing integer,
+  breadth_declining integer,
+  breadth_unchanged integer,
+  breadth_data_date date,
+  breadth_source text,
+  breadth_status text not null default 'unavailable',
+  constraint market_daily_snapshots_nasdaq100_value_check
+    check (nasdaq100_value is null or nasdaq100_value > 0),
+  constraint market_daily_snapshots_nasdaq100_status_check
+    check (nasdaq100_status in ('ok', 'unavailable')),
+  constraint market_daily_snapshots_nasdaq100_complete_check
+    check (nasdaq100_status = 'unavailable' or (nasdaq100_value is not null and nasdaq100_data_date is not null and nasdaq100_source is not null and char_length(trim(nasdaq100_source)) > 0)),
+  constraint market_daily_snapshots_breadth_counts_check
+    check (
+      (breadth_advancing is null or breadth_advancing >= 0)
+      and (breadth_declining is null or breadth_declining >= 0)
+      and (breadth_unchanged is null or breadth_unchanged >= 0)
+    ),
+  constraint market_daily_snapshots_breadth_status_check
+    check (breadth_status in ('ok', 'unavailable')),
+  constraint market_daily_snapshots_breadth_complete_check
+    check (
+      breadth_status = 'unavailable'
+      or (
+        breadth_net is not null
+        and breadth_advancing is not null
+        and breadth_declining is not null
+        and breadth_unchanged is not null
+        and breadth_net = breadth_advancing - breadth_declining
+        and breadth_data_date is not null
+        and breadth_source is not null
+        and char_length(trim(breadth_source)) > 0
+      )
+    )
 );
+
+alter table public.market_daily_snapshots
+  add column if not exists nasdaq100_value numeric(20, 4);
+
+alter table public.market_daily_snapshots
+  add column if not exists nasdaq100_data_date date;
+
+alter table public.market_daily_snapshots
+  add column if not exists nasdaq100_source text;
+
+alter table public.market_daily_snapshots
+  add column if not exists nasdaq100_status text not null default 'unavailable';
+
+alter table public.market_daily_snapshots
+  add column if not exists breadth_net numeric(20, 4);
+
+alter table public.market_daily_snapshots
+  add column if not exists breadth_advancing integer;
+
+alter table public.market_daily_snapshots
+  add column if not exists breadth_declining integer;
+
+alter table public.market_daily_snapshots
+  add column if not exists breadth_unchanged integer;
+
+alter table public.market_daily_snapshots
+  add column if not exists breadth_data_date date;
+
+alter table public.market_daily_snapshots
+  add column if not exists breadth_source text;
+
+alter table public.market_daily_snapshots
+  add column if not exists breadth_status text not null default 'unavailable';
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'market_daily_snapshots_nasdaq100_value_check'
+      and conrelid = 'public.market_daily_snapshots'::regclass
+  ) then
+    alter table public.market_daily_snapshots
+      add constraint market_daily_snapshots_nasdaq100_value_check
+      check (nasdaq100_value is null or nasdaq100_value > 0);
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'market_daily_snapshots_nasdaq100_status_check'
+      and conrelid = 'public.market_daily_snapshots'::regclass
+  ) then
+    alter table public.market_daily_snapshots
+      add constraint market_daily_snapshots_nasdaq100_status_check
+      check (nasdaq100_status in ('ok', 'unavailable'));
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'market_daily_snapshots_nasdaq100_complete_check'
+      and conrelid = 'public.market_daily_snapshots'::regclass
+  ) then
+    alter table public.market_daily_snapshots
+      add constraint market_daily_snapshots_nasdaq100_complete_check
+      check (nasdaq100_status = 'unavailable' or (nasdaq100_value is not null and nasdaq100_data_date is not null and nasdaq100_source is not null and char_length(trim(nasdaq100_source)) > 0));
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'market_daily_snapshots_breadth_counts_check'
+      and conrelid = 'public.market_daily_snapshots'::regclass
+  ) then
+    alter table public.market_daily_snapshots
+      add constraint market_daily_snapshots_breadth_counts_check
+      check (
+        (breadth_advancing is null or breadth_advancing >= 0)
+        and (breadth_declining is null or breadth_declining >= 0)
+        and (breadth_unchanged is null or breadth_unchanged >= 0)
+      );
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'market_daily_snapshots_breadth_status_check'
+      and conrelid = 'public.market_daily_snapshots'::regclass
+  ) then
+    alter table public.market_daily_snapshots
+      add constraint market_daily_snapshots_breadth_status_check
+      check (breadth_status in ('ok', 'unavailable'));
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'market_daily_snapshots_breadth_complete_check'
+      and conrelid = 'public.market_daily_snapshots'::regclass
+  ) then
+    alter table public.market_daily_snapshots
+      add constraint market_daily_snapshots_breadth_complete_check
+      check (
+        breadth_status = 'unavailable'
+        or (
+          breadth_net is not null
+          and breadth_advancing is not null
+          and breadth_declining is not null
+          and breadth_unchanged is not null
+          and breadth_net = breadth_advancing - breadth_declining
+          and breadth_data_date is not null
+          and breadth_source is not null
+          and char_length(trim(breadth_source)) > 0
+        )
+      );
+  end if;
+end $$;
 
 alter table public.market_daily_snapshots enable row level security;
 

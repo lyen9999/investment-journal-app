@@ -1,4 +1,5 @@
 import { createError, getQuery, getRequestIP, setResponseHeader } from 'h3'
+import { marketIndicatorKeys } from '../../app/utils/market-background.ts'
 import { createRateLimiter } from '../utils/rate-limit'
 import {
   fetchMarketBackgroundValues,
@@ -55,8 +56,8 @@ export default defineEventHandler(async (event) => {
   }
 
   const keys = forceRefresh || !current
-    ? ['taiwan', 'sp500', 'vix'] as const
-    : (['taiwan', 'sp500', 'vix'] as const).filter((key) => !current || !isCompleteMarketIndicator(current, key))
+    ? marketIndicatorKeys
+    : marketIndicatorKeys.filter((key) => !isCompleteMarketIndicator(current, key))
   const config = useRuntimeConfig(event)
   const fetchedAt = new Date().toISOString()
   const incoming = await fetchMarketBackgroundValues([...keys], config.fredApiKey)

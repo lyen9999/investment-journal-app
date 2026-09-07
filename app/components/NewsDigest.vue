@@ -22,6 +22,12 @@ const props = defineProps<{
   loading: boolean
   error: string
   fetchedAt: string
+  stale: boolean
+  staleMessage: string
+}>()
+
+const emit = defineEmits<{
+  refresh: []
 }>()
 
 function formatDate(value: string): string {
@@ -49,13 +55,19 @@ function formatDate(value: string): string {
           <h2 id="news-title">新聞 AI 整理摘要</h2>
         </div>
       </div>
-      <span class="tag">{{ loading ? '整理中…' : `${articles.length} 則來源` }}</span>
+      <div class="news-actions">
+        <button class="portfolio-button news-refresh-button" type="button" :disabled="props.loading" @click="emit('refresh')">
+          {{ props.loading ? '更新中…' : '更新新聞' }}
+        </button>
+        <span class="tag">{{ loading ? '整理中…' : `${articles.length} 則來源` }}</span>
+      </div>
     </div>
 
     <p v-if="loading" class="summary-lead">正在整理今天和你有關的新聞…</p>
     <p v-else-if="error" class="summary-lead news-placeholder">今天的新聞摘要還沒準備好。</p>
     <p v-else class="summary-lead">{{ summary.conclusion }}</p>
     <p v-if="error" class="summary-note summary-warning" role="status">{{ error }}</p>
+    <p v-else-if="stale" class="summary-note summary-warning" role="status">{{ staleMessage }}</p>
     <p v-else class="summary-note">{{ summary.disclaimer }}</p>
 
     <details v-if="summary.highlights.length > 0" class="summary-details">
@@ -94,6 +106,18 @@ function formatDate(value: string): string {
 
 .news-placeholder {
   color: var(--muted);
+}
+
+.news-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.news-refresh-button {
+  min-height: 25px;
 }
 
 .news-list {

@@ -10,6 +10,7 @@ const props = defineProps<{
   data: MarketBackgroundData | null
   loading: boolean
   error: string
+  staleIndicators: MarketIndicatorKey[]
 }>()
 
 const emit = defineEmits<{
@@ -24,6 +25,8 @@ const indicatorDefinitions: Array<{
   { key: 'taiwan', label: '台灣加權指數', description: '台股大盤每日收盤位置。' },
   { key: 'sp500', label: 'S&P 500', description: '美國大型股市場每日收盤位置。' },
   { key: 'vix', label: 'VIX', description: '市場波動指標，不是買賣訊號。' },
+  { key: 'nasdaq100', label: 'Nasdaq 100', description: '美國大型科技與成長股市場每日收盤位置。' },
+  { key: 'breadth', label: '市場廣度 Breadth', description: '台股當日上漲、下跌與平盤家數。' },
 ]
 
 const indicators = computed<MarketIndicator[]>(() => indicatorDefinitions.map((definition) => {
@@ -36,6 +39,7 @@ const indicators = computed<MarketIndicator[]>(() => indicatorDefinitions.map((d
     dataDate: indicator?.dataDate ?? null,
     source: indicator?.source ?? null,
     status: indicator?.status ?? 'unavailable',
+    breadth: indicator?.breadth ?? null,
   }
 }))
 
@@ -49,6 +53,16 @@ function formatSignedNumber(value: number | null): string {
   if (value === null) return '—'
   const sign = value >= 0 ? '+' : '−'
   return `${sign}${Math.abs(value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+}
+
+function formatCount(value: number | null): string {
+  return value === null ? '—' : value.toLocaleString('en-US')
+}
+
+function formatSignedCount(value: number | null): string {
+  if (value === null) return '—'
+  const sign = value >= 0 ? '+' : '−'
+  return `${sign}${Math.abs(value).toLocaleString('en-US')}`
 }
 
 function formatSignedPercent(value: number | null): string {
@@ -72,6 +86,9 @@ function formatDate(value: string | null): string {
     </div>
 
     <p v-if="props.error" class="market-message market-message-error" role="alert">{{ props.error }}</p>
+    <p v-else-if="props.staleIndicators.length > 0" class="market-message market-message-stale" role="status">
+      部分市場資料可能過舊，請更新資料後再查看。
+    </p>
     <p v-if="props.data?.warning" class="market-message" role="status">{{ props.data.warning }}</p>
     <p v-if="props.data?.storageWarning" class="market-message" role="status">{{ props.data.storageWarning }}</p>
 
@@ -82,13 +99,29 @@ function formatDate(value: string | null): string {
       <article v-for="indicator in indicators" :key="indicator.key" class="market-row">
         <div class="market-name">
           <strong>{{ indicator.label }}</strong>
-          <span v-if="indicator.status === 'ok'">資料日期 {{ formatDate(indicator.dataDate) }} · {{ indicator.source }}</span>
+          <span v-if="indicator.status === 'ok'">
+            資料日期 {{ formatDate(indicator.dataDate) }} · {{ indicator.source }}
+            <em v-if="props.staleIndicators.includes(indicator.key)" class="market-stale">· 可能過舊</em>
+          </span>
           <span v-else>尚未取得可用的每日收盤資料</span>
           <small>{{ indicator.description }}</small>
         </div>
         <div class="market-value">
-          <strong>{{ indicator.key === 'vix' && indicator.value !== null ? `VIX ${formatNumber(indicator.value)}` : formatNumber(indicator.value) }}</strong>
-          <span v-if="indicator.status === 'ok' && indicator.key !== 'vix' && indicator.change !== null">
+          <strong>
+            {{ indicator.key === 'vix' && indicator.value !== null
+              ? `VIX ${formatNumber(indicator.value)}`
+              : indicator.key === 'breadth' && indicator.value !== null
+                ? `淨 ${formatSignedCount(indicator.value)}`
+                : formatNumber(indicator.value) }}
+          </strong>
+          <span v-if="indicator.status === 'ok' && indicator.key === 'breadth' && indicator.breadth">
+            上漲 {{ formatCount(indicator.breadth.advancing) }} · 下跌 {{ formatCount(indicator.breadth.declining) }} · 平盤 {{ formatCount(indicator.breadth.unchanged) }}
+          </span>
+          <span v-if="indicator.status === 'ok' && indicator.key === 'breadth' && indicator.change !== null">
+            淨值較前一交易日 {{ formatSignedCount(indicator.change) }}
+          </span>
+          <span v-else-if="indicator.status === 'ok' && indicator.key === 'breadth'">目前沒有前一交易日可比較</span>
+          <span v-else-if="indicator.status === 'ok' && indicator.key !== 'vix' && indicator.key !== 'breadth' && indicator.change !== null">
             漲跌 {{ formatSignedNumber(indicator.change) }} · {{ formatSignedPercent(indicator.changePercent) }}
           </span>
           <span v-else-if="indicator.status === 'ok' && indicator.key === 'vix' && indicator.change !== null">
@@ -166,6 +199,12 @@ function formatDate(value: string | null): string {
 
 .market-message-error {
   color: var(--terracotta);
+}
+
+.market-message-stale,
+.market-stale {
+  color: var(--terracotta);
+  font-style: normal;
 }
 
 .market-list {

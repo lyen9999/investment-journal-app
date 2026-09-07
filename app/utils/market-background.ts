@@ -1,7 +1,13 @@
-export const marketIndicatorKeys = ['taiwan', 'sp500', 'vix'] as const
+export const marketIndicatorKeys = ['taiwan', 'sp500', 'vix', 'nasdaq100', 'breadth'] as const
 
 export type MarketIndicatorKey = typeof marketIndicatorKeys[number]
 export type MarketIndicatorStatus = 'ok' | 'unavailable'
+
+export interface MarketBreadth {
+  advancing: number
+  declining: number
+  unchanged: number
+}
 
 export interface MarketIndicator {
   key: MarketIndicatorKey
@@ -13,6 +19,7 @@ export interface MarketIndicator {
   dataDate: string | null
   source: string | null
   status: MarketIndicatorStatus
+  breadth: MarketBreadth | null
 }
 
 export interface MarketBackgroundData {

@@ -1,4 +1,4 @@
-import { createError, defineEventHandler, setResponseHeader, type H3Event } from 'h3'
+import { createError, defineEventHandler, getQuery, setResponseHeader, type H3Event } from 'h3'
 import { parseExchangeRateData, type ExchangeRateData } from '../../app/utils/exchange-rate'
 import { createRateLimiter } from '../utils/rate-limit'
 import { createMarketDatabaseClient } from '../utils/market-background'
@@ -13,6 +13,7 @@ import {
 const externalRateLimiter = createRateLimiter({ maxRequests: 1, windowMs: 5 * 60_000 })
 
 export default defineEventHandler(async (event): Promise<ExchangeRateData> => {
+  const forceRefresh = ['1', 'true'].includes(String(getQuery(event).refresh ?? '').toLowerCase())
   const snapshotDate = taipeiDate()
   let current: ExchangeRateData | null = null
   let latest: ExchangeRateData | null = null
@@ -24,7 +25,7 @@ export default defineEventHandler(async (event): Promise<ExchangeRateData> => {
   } catch {
   }
 
-  if (current) return current
+  if (current && !forceRefresh) return current
 
   const limit = externalRateLimiter.check('usd-twd')
   if (!limit.allowed) {
