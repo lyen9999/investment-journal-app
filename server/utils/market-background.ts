@@ -1,4 +1,5 @@
 import type { H3Event } from 'h3'
+import { getDailyDataFreshness } from '../../app/utils/data-freshness.ts'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import type {
   MarketBreadth,
@@ -10,7 +11,7 @@ import { marketIndicatorKeys } from '../../app/utils/market-background.ts'
 import { parseDataDate, parsePrice } from './quotes.ts'
 
 export type MarketSnapshotStatus = 'ok' | 'unavailable'
-export type MarketSourceKey = 'twse' | 'fred' | 'yahoo'
+export type MarketSourceKey = 'twse' | 'twse_calculated' | 'tpex_calculated' | 'twse_tpex_calculated' | 'fred' | 'yahoo'
 
 type NumericValue = number | string | null | undefined
 
@@ -67,11 +68,19 @@ interface FredResponse {
   }>
 }
 
+interface TaiwanClosingRow {
+  Date?: unknown
+  Change?: unknown
+}
+
 const REQUEST_TIMEOUT = 8_000
 const MARKET_KEYS: MarketIndicatorKey[] = [...marketIndicatorKeys]
 
 export const MARKET_SOURCE_LABELS: Record<MarketSourceKey, string> = {
   twse: '臺灣證交所 OpenAPI',
+  twse_calculated: '臺灣證交所 OpenAPI 計算',
+  tpex_calculated: '櫃買中心 OpenAPI 計算',
+  twse_tpex_calculated: '臺灣證交所＋櫃買中心 OpenAPI 計算',
   fred: 'FRED',
   yahoo: 'Yahoo Finance（yfinance）',
 }
@@ -131,6 +140,12 @@ function isCompletedDailyClose(timestamp: number, market: 'TW' | 'US'): boolean 
   return dataDate < now.date || (dataDate === now.date && now.minutes >= closeMinutes)
 }
 
+function marketTimeZone(key: MarketIndicatorKey): string {
+  return key === 'sp500' || key === 'vix' || key === 'nasdaq100'
+    ? 'America/New_York'
+    : 'Asia/Taipei'
+}
+
 function parseCount(value: unknown): number | null {
   if (value === null || value === undefined) return null
   const count = Number(String(value).replaceAll(',', '').trim())
@@ -145,39 +160,115 @@ export function parseMarketBreadthRow(row: Record<string, unknown> | undefined):
   return { advancing, declining, unchanged }
 }
 
+function parseSignedChange(value: unknown): number | null {
+  if (value === null || value === undefined) return null
+  const change = Number(String(value).replaceAll(',', '').trim())
+  return Number.isFinite(change) ? change : null
+}
+
+function latestClosingDate(rows: TaiwanClosingRow[]): string | null {
+  return rows
+    .map((row) => parseDataDate(row.Date))
+    .filter((date): date is string => date !== null)
+    .sort()
+    .at(-1) ?? null
+}
+
+export function calculateMarketBreadthFromRows(
+  rows: TaiwanClosingRow[],
+  source: MarketSourceKey,
+): MarketValue | null {
+  const dataDate = latestClosingDate(rows)
+  if (!dataDate) return null
+
+  const breadth = { advancing: 0, declining: 0, unchanged: 0 }
+  for (const row of rows) {
+    if (parseDataDate(row.Date) !== dataDate) continue
+    const change = parseSignedChange(row.Change)
+    if (change === null) continue
+    if (change > 0) breadth.advancing += 1
+    else if (change < 0) breadth.declining += 1
+    else breadth.unchanged += 1
+  }
+
+  if (breadth.advancing + breadth.declining + breadth.unchanged === 0) return null
+  return {
+    value: breadth.advancing - breadth.declining,
+    dataDate,
+    source,
+    breadth,
+  }
+}
+
+async function fetchTaiwanClosingRows(url: string): Promise<TaiwanClosingRow[]> {
+  try {
+    const response = await $fetch<unknown>(url, { timeout: REQUEST_TIMEOUT })
+    return Array.isArray(response) ? response.filter(isRecord) as TaiwanClosingRow[] : []
+  } catch {
+    return []
+  }
+}
+
+async function fetchCalculatedTaiwanBreadth(): Promise<MarketValue | null> {
+  const [twseRows, tpexRows] = await Promise.all([
+    fetchTaiwanClosingRows('https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL'),
+    fetchTaiwanClosingRows('https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes'),
+  ])
+  const datasets = [
+    { rows: twseRows, dataDate: latestClosingDate(twseRows), source: 'twse_calculated' as const },
+    { rows: tpexRows, dataDate: latestClosingDate(tpexRows), source: 'tpex_calculated' as const },
+  ]
+  const latestDate = datasets
+    .map((dataset) => dataset.dataDate)
+    .filter((date): date is string => date !== null)
+    .sort()
+    .at(-1)
+  if (!latestDate) return null
+
+  const currentDatasets = datasets.filter((dataset) => dataset.dataDate === latestDate)
+  const rows = currentDatasets.flatMap((dataset) => dataset.rows)
+  const source = currentDatasets.length === 2
+    ? 'twse_tpex_calculated' as const
+    : currentDatasets[0]?.source
+  return source ? calculateMarketBreadthFromRows(rows, source) : null
+}
+
 interface TaiwanMarketValues {
   taiwan: MarketValue | null
   breadth: MarketValue | null
 }
 
 async function fetchTaiwanMarketValues(): Promise<TaiwanMarketValues> {
-  try {
-    const [indexResponse, breadthResponse] = await Promise.all([
-      $fetch<unknown>('https://openapi.twse.com.tw/v1/exchangeReport/MI_INDEX', {
-        timeout: REQUEST_TIMEOUT,
-      }),
-      $fetch<unknown>('https://openapi.twse.com.tw/v1/opendata/twtazu_od', {
-        timeout: REQUEST_TIMEOUT,
-      }),
-    ])
-    const indexRow = (Array.isArray(indexResponse) ? indexResponse : [])
-      .filter(isRecord)
-      .find((item) => String(item['指數'] ?? '').includes('發行量加權'))
-    const breadthRow = (Array.isArray(breadthResponse) ? breadthResponse : [])
-      .filter(isRecord)
-      .find((item) => String(item['類型'] ?? '') === '整體市場')
-    const value = parsePrice(indexRow?.['收盤指數'])
-    const dataDate = parseDataDate(indexRow?.['日期'] ?? indexRow?.['Date'] ?? indexRow?.['date'])
-    const breadth = parseMarketBreadthRow(breadthRow)
-    const breadthDataDate = parseDataDate(breadthRow?.['出表日期'] ?? breadthRow?.['日期'])
-    return {
-      taiwan: value !== null && dataDate !== null ? { value, dataDate, source: 'twse' } : null,
-      breadth: breadth && breadthDataDate !== null
-        ? { value: breadth.advancing - breadth.declining, dataDate: breadthDataDate, source: 'twse', breadth }
-        : null,
-    }
-  } catch {
-    return { taiwan: null, breadth: null }
+  const [indexResult, breadthResult] = await Promise.allSettled([
+    $fetch<unknown>('https://openapi.twse.com.tw/v1/exchangeReport/MI_INDEX', {
+      timeout: REQUEST_TIMEOUT,
+    }),
+    $fetch<unknown>('https://openapi.twse.com.tw/v1/opendata/twtazu_od', {
+      timeout: REQUEST_TIMEOUT,
+    }),
+  ])
+  const indexResponse = indexResult.status === 'fulfilled' ? indexResult.value : null
+  const breadthResponse = breadthResult.status === 'fulfilled' ? breadthResult.value : null
+  const indexRow = (Array.isArray(indexResponse) ? indexResponse : [])
+    .filter(isRecord)
+    .find((item) => String(item['指數'] ?? '').includes('發行量加權'))
+  const breadthRow = (Array.isArray(breadthResponse) ? breadthResponse : [])
+    .filter(isRecord)
+    .find((item) => String(item['類型'] ?? '') === '整體市場')
+  const value = parsePrice(indexRow?.['收盤指數'])
+  const dataDate = parseDataDate(indexRow?.['日期'] ?? indexRow?.['Date'] ?? indexRow?.['date'])
+  const summaryBreadth = parseMarketBreadthRow(breadthRow)
+  const summaryBreadthDate = parseDataDate(breadthRow?.['出表日期'] ?? breadthRow?.['日期'])
+  const savedBreadth = summaryBreadth && summaryBreadthDate !== null
+    ? { value: summaryBreadth.advancing - summaryBreadth.declining, dataDate: summaryBreadthDate, source: 'twse' as const, breadth: summaryBreadth }
+    : null
+  const breadth = savedBreadth && getDailyDataFreshness(savedBreadth.dataDate, { timeZone: 'Asia/Taipei' }) === 'fresh'
+    ? savedBreadth
+    : await fetchCalculatedTaiwanBreadth() ?? savedBreadth
+
+  return {
+    taiwan: value !== null && dataDate !== null ? { value, dataDate, source: 'twse' } : null,
+    breadth,
   }
 }
 
@@ -361,7 +452,7 @@ export function mergeMarketSnapshot(
   return { row, changed }
 }
 
-export function isCompleteMarketIndicator(row: MarketSnapshotRow, key: MarketIndicatorKey): boolean {
+function isStructurallyCompleteMarketIndicator(row: MarketSnapshotRow, key: MarketIndicatorKey): boolean {
   const fields = SNAPSHOT_FIELDS[key]
   const baseComplete = row[fields.status] === 'ok' &&
     toNumber(row[fields.value]) !== null &&
@@ -376,8 +467,18 @@ export function isCompleteMarketIndicator(row: MarketSnapshotRow, key: MarketInd
   return breadth !== null && toNumber(row.breadth_net) === breadth.advancing - breadth.declining
 }
 
-export function isCompleteMarketSnapshot(row: MarketSnapshotRow | null): boolean {
-  return row !== null && MARKET_KEYS.every((key) => isCompleteMarketIndicator(row, key))
+export function isCompleteMarketIndicator(row: MarketSnapshotRow, key: MarketIndicatorKey, now = new Date()): boolean {
+  if (!isStructurallyCompleteMarketIndicator(row, key)) return false
+
+  const dataDate = row[SNAPSHOT_FIELDS[key].date]
+  return typeof dataDate === 'string' && getDailyDataFreshness(dataDate, {
+    timeZone: marketTimeZone(key),
+    now,
+  }) === 'fresh'
+}
+
+export function isCompleteMarketSnapshot(row: MarketSnapshotRow | null, now = new Date()): boolean {
+  return row !== null && MARKET_KEYS.every((key) => isCompleteMarketIndicator(row, key, now))
 }
 
 function previousValue(row: MarketSnapshotRow, rows: MarketSnapshotRow[], key: MarketIndicatorKey): number | null {
@@ -388,32 +489,41 @@ function previousValue(row: MarketSnapshotRow, rows: MarketSnapshotRow[], key: M
   for (const candidate of rows) {
     const candidateDate = candidate[fields.date]
     const value = toNumber(candidate[fields.value])
-    if (isCompleteMarketIndicator(candidate, key) && value !== null && typeof candidateDate === 'string' && candidateDate < currentDate) {
+    if (isStructurallyCompleteMarketIndicator(candidate, key) && value !== null && typeof candidateDate === 'string' && candidateDate < currentDate) {
       return value
     }
   }
   return null
 }
 
-function buildIndicator(row: MarketSnapshotRow, rows: MarketSnapshotRow[], key: MarketIndicatorKey): MarketIndicator {
+function buildIndicator(row: MarketSnapshotRow, rows: MarketSnapshotRow[], key: MarketIndicatorKey, now: Date): MarketIndicator {
   const fields = SNAPSHOT_FIELDS[key]
   const value = toNumber(row[fields.value])
   const dataDate = typeof row[fields.date] === 'string' ? row[fields.date] : null
   const sourceKey = typeof row[fields.source] === 'string' ? row[fields.source] as MarketSourceKey : null
-  const status: MarketSnapshotStatus = isCompleteMarketIndicator(row, key) ? 'ok' : 'unavailable'
-  const previous = status === 'ok' ? previousValue(row, rows, key) : null
+  const structurallyComplete = isStructurallyCompleteMarketIndicator(row, key)
+  const freshness = structurallyComplete && dataDate
+    ? getDailyDataFreshness(dataDate, { timeZone: marketTimeZone(key), now })
+    : 'unknown'
+  const status: MarketIndicator['status'] = !structurallyComplete || freshness === 'unknown'
+    ? 'unavailable'
+    : freshness === 'stale'
+      ? 'stale'
+      : 'ok'
+  const hasData = status !== 'unavailable'
+  const previous = hasData ? previousValue(row, rows, key) : null
   const change = value !== null && previous !== null ? value - previous : null
   return {
     key,
     label: INDICATOR_META[key].label,
     description: INDICATOR_META[key].description,
-    value: status === 'ok' ? value : null,
+    value: hasData ? value : null,
     change,
     changePercent: change !== null && previous !== null && previous !== 0 ? change / previous : null,
-    dataDate: status === 'ok' ? dataDate : null,
-    source: status === 'ok' && sourceKey ? MARKET_SOURCE_LABELS[sourceKey] ?? sourceKey : null,
+    dataDate: hasData ? dataDate : null,
+    source: hasData && sourceKey ? MARKET_SOURCE_LABELS[sourceKey] ?? sourceKey : null,
     status,
-    breadth: status === 'ok' && key === 'breadth' ? snapshotBreadth(row) : null,
+    breadth: hasData && key === 'breadth' ? snapshotBreadth(row) : null,
   }
 }
 
@@ -421,14 +531,15 @@ export function toMarketBackgroundData(
   row: MarketSnapshotRow,
   previousRows: MarketSnapshotRow[],
   options: { warning?: string; storageWarning?: string } = {},
+  now = new Date(),
 ): MarketBackgroundData {
   const indicators = Object.fromEntries(
-    MARKET_KEYS.map((key) => [key, buildIndicator(row, previousRows, key)]),
+    MARKET_KEYS.map((key) => [key, buildIndicator(row, previousRows, key, now)]),
   ) as Record<MarketIndicatorKey, MarketIndicator>
   return {
     snapshotDate: row.snapshot_date,
     fetchedAt: row.fetched_at,
-    complete: isCompleteMarketSnapshot(row),
+    complete: isCompleteMarketSnapshot(row, now),
     indicators,
     ...options,
   }

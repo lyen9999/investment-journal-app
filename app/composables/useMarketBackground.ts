@@ -1,5 +1,4 @@
 import { computed, onMounted, readonly, shallowRef } from 'vue'
-import { getDailyDataFreshness } from '../utils/data-freshness'
 import { marketIndicatorKeys, type MarketBackgroundData, type MarketIndicatorKey } from '../utils/market-background'
 
 function getErrorMessage(error: unknown): string {
@@ -23,14 +22,8 @@ export function useMarketBackground() {
   const staleIndicators = computed<MarketIndicatorKey[]>(() => {
     if (!data.value) return []
 
-    return marketIndicatorKeys.filter((key) => {
-      const indicator = data.value?.indicators[key]
-      return indicator?.status === 'ok' && getDailyDataFreshness(indicator.dataDate, {
-        timeZone: key === 'sp500' || key === 'vix' || key === 'nasdaq100' ? 'America/New_York' : 'Asia/Taipei',
-      }) === 'stale'
-    })
+    return marketIndicatorKeys.filter((key) => data.value?.indicators[key]?.status === 'stale')
   })
-  let automaticRefreshAttempted = false
 
   async function request(force: boolean): Promise<MarketBackgroundData> {
     return await $fetch<MarketBackgroundData>('/api/market-background', {
@@ -46,10 +39,6 @@ export function useMarketBackground() {
 
     try {
       data.value = await request(force)
-      if (!force && !automaticRefreshAttempted && staleIndicators.value.length > 0) {
-        automaticRefreshAttempted = true
-        data.value = await request(true)
-      }
     } catch (requestError) {
       error.value = getErrorMessage(requestError)
     } finally {

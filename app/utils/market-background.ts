@@ -1,7 +1,7 @@
 export const marketIndicatorKeys = ['taiwan', 'sp500', 'vix', 'nasdaq100', 'breadth'] as const
 
 export type MarketIndicatorKey = typeof marketIndicatorKeys[number]
-export type MarketIndicatorStatus = 'ok' | 'unavailable'
+export type MarketIndicatorStatus = 'ok' | 'stale' | 'unavailable'
 
 export interface MarketBreadth {
   advancing: number

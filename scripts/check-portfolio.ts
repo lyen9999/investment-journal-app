@@ -31,6 +31,7 @@ import { parseDataDate, parsePrice, hasCompleteQuoteData } from '../server/utils
 import { createRateLimiter } from '../server/utils/rate-limit.ts'
 import {
   isCompleteMarketSnapshot,
+  calculateMarketBreadthFromRows,
   mergeMarketSnapshot,
   parseMarketBreadthRow,
   toMarketBackgroundData,
@@ -52,6 +53,18 @@ assert.deepEqual(parseMarketBreadthRow({ '出表日期': '1150904', '類型': '�
   unchanged: 35,
 })
 assert.equal(parseMarketBreadthRow({ '上漲': '1,020', '下跌': '640' }), null)
+assert.deepEqual(calculateMarketBreadthFromRows([
+  { Date: '1150904', Change: '+1.20' },
+  { Date: '1150904', Change: '-0.50' },
+  { Date: '1150904', Change: '0.0000' },
+  { Date: '1150903', Change: '+99.00' },
+  { Date: '1150904', Change: '無法比較' },
+], 'twse_calculated'), {
+  value: 0,
+  dataDate: '2026-09-04',
+  source: 'twse_calculated',
+  breadth: { advancing: 1, declining: 1, unchanged: 1 },
+})
 assert.deepEqual(
   parseExchangeRateData({
     snapshotDate: '2026-09-03',
@@ -146,15 +159,28 @@ assert.equal(
   }, '2026-09-02T10:00:00.000Z').row.taiwan_value,
   23_450,
 )
-assert.equal(isCompleteMarketSnapshot(upgradedMarketSnapshot.row), true)
+const marketNow = new Date('2026-09-02T12:00:00.000Z')
+assert.equal(isCompleteMarketSnapshot(upgradedMarketSnapshot.row, marketNow), true)
 const marketData = toMarketBackgroundData(
   { ...upgradedMarketSnapshot.row, vix_status: 'ok' },
   [{ ...marketSnapshot, taiwan_value: 23_300, taiwan_data_date: '2026-08-29' }],
+  {},
+  marketNow,
 )
 assert.equal(marketData.indicators.taiwan.source, '臺灣證交所 OpenAPI')
 assert.equal(marketData.indicators.taiwan.change, 150)
 assert.deepEqual(marketData.indicators.breadth.breadth, { advancing: 1020, declining: 640, unchanged: 35 })
 assert.equal(marketData.indicators.breadth.value, 380)
+const staleBreadthData = toMarketBackgroundData(
+  { ...upgradedMarketSnapshot.row, breadth_data_date: '2026-06-05' },
+  [],
+  {},
+  marketNow,
+)
+assert.equal(staleBreadthData.indicators.breadth.status, 'stale')
+assert.equal(staleBreadthData.indicators.breadth.value, 380)
+assert.equal(staleBreadthData.indicators.breadth.dataDate, '2026-06-05')
+assert.equal(staleBreadthData.complete, false)
 
 const rateLimiter = createRateLimiter({ maxRequests: 2, windowMs: 1_000 })
 assert.equal(rateLimiter.check('test-client', 10_000).allowed, true)

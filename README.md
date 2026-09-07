@@ -30,7 +30,7 @@ bun install
 - 市場背景 S&P 500：FRED `SP500` → Yahoo Finance `^GSPC`
 - 市場背景 VIX：FRED `VIXCLS` → Yahoo Finance `^VIX`
 - 市場背景 Nasdaq 100：Yahoo Finance `^NDX`
-- 市場背景市場廣度：臺灣證交所 `twtazu_od` 整體市場的上漲／下跌／平盤家數
+- 市場背景市場廣度：臺灣證交所 `twtazu_od` 整體市場的上漲／下跌／平盤家數；摘要資料過舊時，改用 TWSE `STOCK_DAY_ALL` 並嘗試合併櫃買中心每日收盤資料計算
 - USD/TWD 匯率：Frankfurter（ECB）→ ExchangeRate-API
 
 Yahoo Finance 與 TWSE 不需要金鑰；Fugle、Alpha Vantage、FRED 使用 `.env` 中的 API 金鑰，FinMind token 可選。市場廣度的「淨」數值為上漲家數減下跌家數，不作為買賣訊號。市場背景每日保存到 `market_daily_snapshots`，USD/TWD 每日匯率保存到 `exchange_rate_daily_snapshots`，所有訪客可讀取，只有 server-side `NUXT_SUPABASE_SERVICE_ROLE_KEY` 可寫入。

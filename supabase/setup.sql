@@ -1623,6 +1623,7 @@ create index if not exists journal_entries_user_date_idx
 
 alter table public.journal_entries enable row level security;
 
+revoke all on table public.journal_entries from anon;
 grant select, insert, update, delete on public.journal_entries to authenticated;
 
 drop policy if exists "Users can read their own journal entries" on public.journal_entries;
