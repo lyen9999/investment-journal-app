@@ -9,7 +9,8 @@
     "preview": "nuxt preview",
     "postinstall": "nuxt prepare",
     "check:portfolio": "node --experimental-strip-types scripts/check-portfolio.ts",
-    "check:account": "node --experimental-strip-types scripts/check-account.ts"
+    "check:account": "node --experimental-strip-types scripts/check-account.ts",
+    "check:journal": "node --experimental-strip-types scripts/check-journal.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.112.3",

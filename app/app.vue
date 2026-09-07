@@ -55,6 +55,7 @@ interface JournalEntry {
   id: string
   entryDate: string
   content: string
+  aiSummary: string | null
   createdAt: string
   updatedAt: string
 }
@@ -268,7 +269,7 @@ const defaultNewsSummary: NewsSummary = {
 }
 
 const supabase = useInvestmentSupabase()
-const accountApi = useAccountApi()
+const accountApi = useAccountApi(supabase)
 const {
   data: marketBackground,
   loading: marketBackgroundLoading,
@@ -316,6 +317,7 @@ const journalError = shallowRef('')
 const journalSuccess = shallowRef('')
 const editingJournalId = shallowRef<string | null>(null)
 const deletingJournalId = shallowRef<string | null>(null)
+const summarizingJournalId = shallowRef<string | null>(null)
 const goals = shallowRef<Goal[]>(demoGoals)
 const goalLoading = shallowRef(false)
 const goalSaving = shallowRef(false)
@@ -864,6 +866,7 @@ function resetPreviewState(): void {
   journalSuccess.value = ''
   editingJournalId.value = null
   deletingJournalId.value = null
+  summarizingJournalId.value = null
   journalForm.entryDate = todayInTaipei()
   journalForm.content = ''
   goals.value = demoGoals
@@ -995,7 +998,7 @@ async function loadJournalEntries(userId: string): Promise<void> {
   try {
     const { data, error } = await supabase
       .from('journal_entries')
-      .select('id, entry_date, content, created_at, updated_at')
+      .select('id, entry_date, content, ai_summary, created_at, updated_at')
       .eq('user_id', userId)
       .order('entry_date', { ascending: false })
       .order('created_at', { ascending: false })
@@ -1006,6 +1009,7 @@ async function loadJournalEntries(userId: string): Promise<void> {
       id: entry.id,
       entryDate: entry.entry_date,
       content: entry.content,
+      aiSummary: typeof entry.ai_summary === 'string' ? entry.ai_summary : null,
       createdAt: entry.created_at,
       updatedAt: entry.updated_at,
     }))
@@ -1618,9 +1622,16 @@ async function saveJournalEntry(): Promise<void> {
   journalSaving.value = true
 
   try {
+    const trimmedContent = journalForm.content.trim()
+    const editingEntry = editingJournalId.value
+      ? journalEntries.value.find((entry) => entry.id === editingJournalId.value)
+      : null
     const payload = {
       entry_date: journalForm.entryDate,
-      content: journalForm.content.trim(),
+      content: trimmedContent,
+      ...(editingEntry && editingEntry.content !== trimmedContent
+        ? { ai_summary: null }
+        : {}),
       ...(editingJournalId.value ? { updated_at: new Date().toISOString() } : {}),
     }
     const request = editingJournalId.value
@@ -1634,7 +1645,7 @@ async function saveJournalEntry(): Promise<void> {
           user_id: currentUser.value.id,
         })
     const { data, error } = await request
-      .select('id, entry_date, content, created_at, updated_at')
+      .select('id, entry_date, content, ai_summary, created_at, updated_at')
       .single()
 
     if (error) throw error
@@ -1643,6 +1654,7 @@ async function saveJournalEntry(): Promise<void> {
       id: data.id,
       entryDate: data.entry_date,
       content: data.content,
+      aiSummary: typeof data.ai_summary === 'string' ? data.ai_summary : null,
       createdAt: data.created_at,
       updatedAt: data.updated_at,
     }
@@ -1658,6 +1670,52 @@ async function saveJournalEntry(): Promise<void> {
     journalError.value = error instanceof Error ? error.message : '投資筆記無法保存或更新'
   } finally {
     journalSaving.value = false
+  }
+}
+
+async function summarizeJournalEntry(entry: JournalEntry): Promise<void> {
+  if (!supabase || !currentUser.value) {
+    journalError.value = '請先使用 Google 登入'
+    return
+  }
+
+  journalError.value = ''
+  journalSuccess.value = ''
+  summarizingJournalId.value = entry.id
+
+  try {
+    const result = await $fetch<{ summary: string }>('/api/ai/journal-summary', {
+      method: 'POST',
+      body: { content: entry.content },
+    })
+    const { data, error } = await supabase
+      .from('journal_entries')
+      .update({ ai_summary: result.summary })
+      .eq('id', entry.id)
+      .eq('user_id', currentUser.value.id)
+      .eq('content', entry.content)
+      .select('id, entry_date, content, ai_summary, created_at, updated_at')
+      .maybeSingle()
+
+    if (error) throw error
+    if (!data) throw new Error('這篇筆記已被修改，請重新整理後再產生摘要')
+
+    const savedEntry: JournalEntry = {
+      id: data.id,
+      entryDate: data.entry_date,
+      content: data.content,
+      aiSummary: typeof data.ai_summary === 'string' ? data.ai_summary : null,
+      createdAt: data.created_at,
+      updatedAt: data.updated_at,
+    }
+    journalEntries.value = journalEntries.value.map((item) =>
+      item.id === savedEntry.id ? savedEntry : item,
+    )
+    journalSuccess.value = '這篇筆記已整理成一句重點'
+  } catch (error) {
+    journalError.value = error instanceof Error ? error.message : 'AI 筆記整理暫時無法完成'
+  } finally {
+    summarizingJournalId.value = null
   }
 }
 
@@ -2718,8 +2776,22 @@ onUnmounted(() => {
                 <span>更新於 {{ formatTransactionDate(entry.updatedAt) }}</span>
               </div>
               <p>{{ entry.content }}</p>
+              <div v-if="entry.aiSummary" class="journal-ai-summary">
+                <span>AI 重點整理</span>
+                <p>{{ entry.aiSummary }}</p>
+              </div>
               <div class="journal-entry-actions">
-                <button class="journal-edit-button" type="button" @click="startJournalEdit(entry)">編輯</button>
+                <div class="journal-entry-tools">
+                  <button class="journal-edit-button" type="button" @click="startJournalEdit(entry)">編輯</button>
+                  <button
+                    class="journal-edit-button journal-ai-button"
+                    type="button"
+                    :disabled="summarizingJournalId === entry.id"
+                    @click="summarizeJournalEntry(entry)"
+                  >
+                    {{ summarizingJournalId === entry.id ? '整理中…' : entry.aiSummary ? '重新整理' : 'AI 整理一句話' }}
+                  </button>
+                </div>
                 <div class="journal-danger-zone">
                   <span>Danger Zone</span>
                   <button
@@ -3908,7 +3980,8 @@ onUnmounted(() => {
     }
 
     .journal-cancel-button:disabled,
-    .journal-delete-button:disabled {
+    .journal-delete-button:disabled,
+    .journal-ai-button:disabled {
       opacity: 0.55;
       cursor: not-allowed;
     }
@@ -3951,12 +4024,37 @@ onUnmounted(() => {
       white-space: pre-wrap;
     }
 
+    .journal-ai-summary {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-left: 2px solid var(--ochre);
+      background: var(--ochre-soft);
+    }
+
+    .journal-ai-summary span {
+      color: var(--ochre);
+      font-family: var(--mono);
+      font-size: 9px;
+      font-weight: 700;
+    }
+
+    .journal-ai-summary p {
+      margin-top: 4px;
+      color: var(--ink);
+    }
+
     .journal-entry-actions {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 12px;
       margin-top: 12px;
+    }
+
+    .journal-entry-tools {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
     }
 
     .journal-danger-zone {

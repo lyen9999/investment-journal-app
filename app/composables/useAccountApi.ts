@@ -1,8 +1,9 @@
+import type { SupabaseClient } from '@supabase/supabase-js'
 import type { AccountSetting, AccountSummary, AdminMutation, AdminSystemStatus } from '../utils/account'
 import { useInvestmentSupabase } from '../utils/supabase'
 
-export function useAccountApi() {
-  const supabase = useInvestmentSupabase()
+export function useAccountApi(client: SupabaseClient | null = useInvestmentSupabase()) {
+  const supabase = client
 
   async function request<T>(url: string, options: { method?: 'GET' | 'PATCH' | 'DELETE'; body?: unknown } = {}): Promise<T> {
     if (!supabase) throw new Error('缺少 Supabase 環境變數')

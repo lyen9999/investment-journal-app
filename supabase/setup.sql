@@ -1449,12 +1449,23 @@ create table if not exists public.journal_entries (
   user_id uuid not null references auth.users(id) on delete cascade,
   entry_date date not null default current_date,
   content text not null check (char_length(trim(content)) > 0),
+  ai_summary text,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
 
 alter table public.journal_entries
   add column if not exists updated_at timestamptz not null default now();
+
+alter table public.journal_entries
+  add column if not exists ai_summary text;
+
+alter table public.journal_entries
+  drop constraint if exists journal_entries_ai_summary_check;
+
+alter table public.journal_entries
+  add constraint journal_entries_ai_summary_check
+  check (ai_summary is null or char_length(trim(ai_summary)) between 1 and 240);
 
 create index if not exists journal_entries_user_date_idx
   on public.journal_entries (user_id, entry_date desc, created_at desc);

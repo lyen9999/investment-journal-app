@@ -197,14 +197,14 @@ I worked on an AI-assisted development iteration for a Nuxt investment journal.
 
 ## 2026-09-03
 ### 原始紀錄（自動整理）
-- 完成：進行中／未提交的變更包含帳號／管理者 API 與工作台、USD/TWD 匯率來源與每日保存、交易版本／作廢／快照、每日批次 endpoint 與 GitHub Actions 08:30（台灣時間）排程；批次以 `job_runs`、`daily_data_status` 與 `daily_ai_conclusions` 留下可追蹤狀態。
+- 完成：提交 `db458c2 feat: add account administration and daily data flows`，內容包含帳號／管理者 API 與工作台、USD/TWD 匯率來源與每日保存、交易版本／作廢／快照、每日批次 endpoint 與 GitHub Actions 08:30（台灣時間）排程；批次以 `job_runs`、`daily_data_status` 與 `daily_ai_conclusions` 留下可追蹤狀態。
 - 原因：依 `docs/account-admin-mvp.md` 分離帳號管理與個人投資內容；每日批次則讓行情、資產快照與中性 AI 結論不依賴使用者當下開啟頁面，且能追蹤不完整資料、失敗與重跑狀態。其他改動原因未記錄。
-- 結果／證據：`npm run check:portfolio`、`npm run check:account`、`npm run build` 與 `git diff --check` 均通過。檢查涵蓋帳號輸入規則、匯率／快照解析、交易狀態、批次狀態與行情完整性；production build 已包含帳號、管理者、匯率與每日批次路由。build 有 Vite chunk 大小警告；目前工作樹仍有多個修改與未追蹤檔案，尚未提交。
+- 結果／證據：`db458c2` 已提交；目前含 9/4 後續小幅未提交修正的工作樹上，`npm run check:portfolio`、`npm run check:account`、`npm run build` 與 `git diff --check` 均通過。檢查涵蓋帳號輸入規則、匯率／快照解析、交易狀態、批次狀態與行情完整性；production build 已包含帳號、管理者、匯率與每日批次路由。build 有 Vite chunk 大小警告。
 - 下一步／未解決：執行最新 `supabase/setup.sql` 並驗證 RLS、停用帳號與最後管理者保護；設定 `NUXT_DAILY_BATCH_SECRET`、`NUXT_SUPABASE_SERVICE_ROLE_KEY` 與 GitHub Secrets，手動觸發 workflow，補做 Google Auth、外部行情／匯率／Gemini、批次讀寫與瀏覽器流程驗證。
 - AI 協作：本日對話只有自動回報與 repo 檢查，沒有功能需求提示、使用者取捨或修改紀錄；AI 只整理規格、diff、測試與 build 證據，不把實作直接歸因於使用者能力。AI 結論仍限定為中性資料整理，不提供買賣建議。
 
 ### 每日摘要（AI 生成）
-- 進行中／未提交新增帳號／管理者工作台、匯率保存、交易版本與每日批次，並將行情、快照與中性 AI 結論的狀態留在可追蹤資料表。
+- 已提交帳號／管理者工作台、匯率保存、交易版本與每日批次，並將行情、快照與中性 AI 結論的狀態留在可追蹤資料表。
 - `npm run check:portfolio`、`npm run check:account`、`npm run build` 與 `git diff --check` 通過；build 只留下 Vite chunk 偏大的警告，沒有編譯錯誤。
 - 尚未執行最新 Supabase SQL、GitHub workflow、Google Auth、外部 provider 與瀏覽器流程；secrets 和部署環境仍待設定與驗證。
 
@@ -214,3 +214,50 @@ I worked on an AI-assisted development iteration for a Nuxt investment journal.
 - 結果／證據：`npm run check:portfolio` 通過，涵蓋 superseded／voided 交易不參與重算；`npm run build` 與 `git diff --check` 通過。尚未在實際 Supabase 專案執行最新 SQL，因此 RPC、RLS、跨裝置衝突仍待 live 驗證。
 - 下一步／未解決：在 Supabase SQL Editor 執行最新 `supabase/setup.sql`，再手動驗證起算資產修正、交易編輯、作廢／恢復、變更紀錄與兩個裝置的版本衝突。
 - AI 協作：使用者以批次確認方式採用需求；保留「原因不必填寫」與「編輯按鈕文字不變」兩項取捨，未新增本階段以外的費用、股利、拆併股或匯入功能。
+
+## 2026-09-04
+### 原始紀錄（自動整理）
+- 完成：進行中／未提交，`useAccountApi` 改為可接收既有的 `SupabaseClient`，並由 `app.vue` 明確傳入目前共用的 client；涉及 `app/app.vue` 與 `app/composables/useAccountApi.ts` 兩個檔案。
+- 原因：原因未記錄。
+- 結果／證據：`npm run check:portfolio`、`npm run check:account`、`npm run build` 與 `git diff --check` 均通過；build 有 Vite chunk 大小警告，沒有編譯錯誤。最新 commit 仍為 `db458c2`，上述兩個檔案尚未提交；Supabase、Google Auth 與瀏覽器流程仍待驗證。
+- 下一步／未解決：由使用者審查這個小幅 diff，並補做登入後帳號資料讀取、管理 API 權限與 Supabase 實際 schema／RLS 驗證。
+- AI 協作：本日對話沒有功能需求提示、使用者取捨或修改紀錄；AI 只檢查 diff、執行既有檢查與整理日誌，不把這次修正直接歸因於使用者能力。
+
+### 每日摘要（AI 生成）
+- 進行中／未提交修正帳號 API 的 client 傳遞方式，讓 app shell 明確使用同一個 Supabase client。
+- `npm run check:portfolio`、`npm run check:account`、`npm run build` 與 diff 檢查均通過；build 僅有 chunk 大小警告。
+- 變更只有兩個檔案且尚未提交；Supabase、Google Auth 與瀏覽器流程仍待驗證。
+
+## 2026-09-06
+### 原始紀錄（自動整理）
+- 完成：進行中／未提交新增日誌 AI 一句話整理流程：`journal_entries.ai_summary` 欄位與長度限制、`/api/ai/journal-summary` Gemini JSON endpoint、摘要正規化／限流、前端顯示／重新整理按鈕與 `check:journal`；同時保留 9/4 的共用 Supabase client 傳遞修正。
+- 原因：原因未記錄。
+- 結果／證據：工作樹包含 `app/app.vue`、`app/composables/useAccountApi.ts`、`package.json`、`supabase/setup.sql` 與 3 個新檔案，均未提交。`npm run check:journal`、`npm run check:portfolio`、`npm run check:account`、`npm run build` 與 `git diff --check` 通過；production build 包含 journal summary route，Vite 有約 516 KB chunk 警告。Gemini、Supabase SQL／RLS、登入與瀏覽器流程尚未 live 驗證。
+- 下一步／未解決：由使用者審查並提交 diff；在非敏感測試環境執行 `supabase/setup.sql`，確認欄位／RLS；設定並驗證 Gemini API、登入後摘要保存與錯誤／限流流程。
+- AI 協作：本日對話沒有功能需求、取捨或使用者修改紀錄；AI 只檢查工作樹、讀取實作、執行既有檢查與 build、更新日誌，不把程式結果直接歸因於使用者能力。
+
+### 每日摘要（AI 生成）
+- 進行中／未提交新增投資日誌的 AI 一句話整理，包含 Gemini endpoint、摘要欄位、前端按鈕、正規化與限流。
+- `check:journal`、`check:portfolio`、`check:account`、production build 與 diff 檢查通過；build 僅有 chunk 偏大的警告。
+- Supabase schema／RLS、Gemini 實際呼叫、登入與瀏覽器流程尚未驗證，這批變更仍待使用者審查與提交。
+
+## 每週總結｜2026-08-31～2026-09-06
+- 交付成果：本週有 `8a6b042`、`56b263f`、`db458c2` 三筆可追溯提交，涵蓋行情與快照、dashboard／限流、帳號管理與每日資料批次；9/6 工作樹另新增日誌 AI 一句話整理，仍進行中／未提交。
+- 已證明的能力：目前沒有足夠的功能需求、提示、審查取捨或使用者修改對話，不能把上述程式成果膨脹成使用者的 coding 能力。可確認的是持續要求以 commit、檢查結果、隱私邊界與未驗證項目作為交付證據。
+- 問題與解法：行情資料以多來源、日期／價格解析與限流處理不完整情況；帳號與每日批次以權限邊界、工作狀態與重跑記錄保持可追蹤；日誌摘要則加入 240 字限制、正規化、登入保護與請求限流。這些是程式與規格證據，不代表 live 行為已成立。
+- AI 協作證據：AI 本週協助讀取 repo／diff、整理規格、執行 `check:portfolio`、`check:account`、`check:journal`、build 與 diff 檢查，並更新日誌；沒有功能開發提示或使用者 code review 紀錄，因此不額外列能力。
+- 未驗證／下一步：補做 Supabase SQL／RLS、Google Auth、Gemini 與行情 provider 的 live 測試，以及每日 workflow、瀏覽器錯誤路徑與部署 secrets；先由使用者審查未提交 diff，再決定是否提交。
+
+### LinkedIn draft（English, AI-assisted development, not published）
+
+**Case: Making daily data flows traceable in a personal investment journal**
+
+**Problem:** Account administration, market data, and daily updates were growing inside one personal investment journal. Without explicit job and status records, it would be difficult to tell whether a daily run completed, failed, or needed a retry.
+
+**My breakdown and AI collaboration:** I structured the work around account/admin boundaries, a daily batch endpoint, job status, data completeness, and neutral AI-generated conclusions. AI-assisted development helped inspect the repository, review the implementation shape, and run focused checks; I treated its output as support rather than authority.
+
+**Review and verification:** The project has a committed implementation covering account APIs, daily batch processing, status tables, and a scheduled workflow. `check:portfolio`, `check:account`, and the production build passed. Supabase execution, Google Auth, external providers, and browser flows are still explicitly marked for live verification.
+
+**Result:** The system now has a traceable structure for daily processing and failure states, while keeping sensitive keys on the server and AI conclusions neutral. The result is an auditable implementation, not yet a claim of production readiness.
+
+**Reflection:** AI-assisted development is most useful when I keep the boundaries explicit, inspect the diff, and separate build evidence from real integration evidence. My next step is to complete live verification and document the review decisions before presenting this as a finished production feature.
