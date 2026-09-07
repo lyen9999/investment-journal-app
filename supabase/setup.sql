@@ -37,7 +37,7 @@ begin
 end;
 $$;
 
-revoke all on function public.handle_new_user() from public;
+revoke all on function public.handle_new_user() from public, anon, authenticated, service_role;
 grant execute on function public.handle_new_user() to service_role, postgres;
 
 drop trigger if exists on_auth_user_created_account_profile on auth.users;
@@ -64,7 +64,7 @@ as $$
   );
 $$;
 
-revoke all on function public.is_active_account() from public;
+revoke all on function public.is_active_account() from public, anon, authenticated, service_role;
 grant execute on function public.is_active_account() to authenticated;
 
 create or replace function public.prevent_last_active_admin_change()
@@ -105,7 +105,7 @@ begin
 end;
 $$;
 
-revoke all on function public.prevent_last_active_admin_change() from public;
+revoke all on function public.prevent_last_active_admin_change() from public, anon, authenticated, service_role;
 grant execute on function public.prevent_last_active_admin_change() to service_role, postgres;
 
 drop trigger if exists account_profiles_last_admin_guard on public.account_profiles;
@@ -1555,7 +1555,7 @@ create index if not exists daily_data_status_user_date_idx
 
 alter table public.daily_data_status enable row level security;
 
-revoke all on table public.daily_data_status from anon;
+revoke all on table public.daily_data_status from anon, authenticated;
 grant select on table public.daily_data_status to authenticated;
 grant select, insert, update on table public.daily_data_status to service_role;
 
@@ -1586,7 +1586,7 @@ create index if not exists daily_ai_conclusions_job_run_idx
 
 alter table public.daily_ai_conclusions enable row level security;
 
-revoke all on table public.daily_ai_conclusions from anon;
+revoke all on table public.daily_ai_conclusions from anon, authenticated;
 grant select on table public.daily_ai_conclusions to authenticated;
 grant select, insert, update on table public.daily_ai_conclusions to service_role;
 
