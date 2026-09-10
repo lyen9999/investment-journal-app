@@ -59,18 +59,18 @@ function formatMoney(value: number): string {
 
 function formatSnapshotMoney(snapshot: AssetSnapshot, value: number): string {
   const amount = snapshotAmount(snapshot, value)
-  return amount === null ? '資料未提供' : formatMoney(amount)
+  return amount === null ? '沒有資料' : formatMoney(amount)
 }
 
 function formatSignedMoney(value: number | null): string {
-  if (value === null) return '資料未提供'
+  if (value === null) return '沒有資料'
   return `${value >= 0 ? '+' : '−'}${formatMoney(Math.abs(value))}`
 }
 
 function formatSnapshotSignedMoney(snapshot: AssetSnapshot, value: number | null): string {
-  if (value === null) return '資料未提供'
+  if (value === null) return '沒有資料'
   const amount = snapshotAmount(snapshot, value)
-  return amount === null ? '資料未提供' : formatSignedMoney(amount)
+  return amount === null ? '沒有資料' : formatSignedMoney(amount)
 }
 
 function currencyLabel(): string {
@@ -100,34 +100,34 @@ function formatDateTime(value: string): string {
       :aria-expanded="showDetails"
       @click="showDetails = !showDetails"
     >
-      <span class="snapshot-toggle-title">查看每日資產明細（{{ currencyLabel() }}）</span>
-      <span class="snapshot-toggle-hint">點擊圖表或按 Enter 展開</span>
+      <span class="snapshot-toggle-title">看看每日資產明細（{{ currencyLabel() }}）</span>
+      <span class="snapshot-toggle-hint">點圖表或按 Enter 展開</span>
       <span class="snapshot-summary">
         <span class="snapshot-summary-item">
-          <span>最新總資產</span>
+          <span>最近一筆總資產</span>
           <strong>{{ formatSnapshotMoney(latestSnapshot, latestSnapshot.totalValue) }}</strong>
         </span>
         <span class="snapshot-summary-item">
-          <span>最新未實現損益</span>
+          <span>最近一筆未實現損益</span>
           <strong :class="{ positive: (latestSnapshot.unrealizedPnl ?? 0) > 0, negative: (latestSnapshot.unrealizedPnl ?? 0) < 0 }">
             {{ formatSnapshotSignedMoney(latestSnapshot, latestSnapshot.unrealizedPnl) }}
           </strong>
         </span>
         <span class="snapshot-summary-item">
-          <span>期間變化</span>
+          <span>這段期間變化</span>
           <strong :class="{ positive: (change ?? 0) > 0, negative: (change ?? 0) < 0 }">
             {{ change === null ? '—' : `${change >= 0 ? '+' : '−'}${formatMoney(Math.abs(change))}` }}
           </strong>
         </span>
       </span>
-      <span v-if="!hasHistory" class="snapshot-empty">目前只有 1 筆資料，至少需要 2 個日期才顯示趨勢線。</span>
-      <span v-if="hasMissingHistoricalRate" class="snapshot-warning">部分舊快照沒有保存匯率，切換為美元時只顯示可換算的日期。</span>
+      <span v-if="!hasHistory" class="snapshot-empty">目前只有 1 筆資料，再多一個日期才看得到趨勢線。</span>
+      <span v-if="hasMissingHistoricalRate" class="snapshot-warning">有些舊快照沒有儲存匯率，切換美元時只顯示能換算的日期。</span>
       <svg
         v-if="hasHistory"
         class="snapshot-line"
         viewBox="0 0 320 140"
         role="img"
-        :aria-label="`最近 ${displaySnapshots.length} 天資產總額趨勢`"
+        :aria-label="`最近 ${displaySnapshots.length} 天總資產變化`"
       >
         <line x1="12" y1="128" x2="308" y2="128" class="snapshot-axis"></line>
         <polyline :points="chartPoints" class="snapshot-path"></polyline>
@@ -156,20 +156,20 @@ function formatDateTime(value: string): string {
             </dd>
           </div>
         </dl>
-        <p class="snapshot-source">資料來源：{{ snapshot.source ?? '舊快照未記錄' }}</p>
+        <p class="snapshot-source">資料來源：{{ snapshot.source ?? '舊快照沒有記錄' }}</p>
         <p class="snapshot-source">
           <template v-if="snapshot.usdToTwd !== null">
-            匯率：1 USD = {{ snapshot.usdToTwd.toFixed(4) }} TWD（{{ snapshot.exchangeRateDate ?? '日期未記錄' }}；{{ snapshot.exchangeRateSource ?? '來源未記錄' }}）
+            匯率：1 USD = {{ snapshot.usdToTwd.toFixed(4) }} TWD（{{ snapshot.exchangeRateDate ?? '日期沒有記錄' }}；{{ snapshot.exchangeRateSource ?? '來源沒有記錄' }}）
           </template>
-          <template v-else>歷史快照未記錄匯率</template>
+          <template v-else>這筆歷史快照沒有記錄匯率</template>
         </p>
       </article>
     </div>
   </div>
   <p v-else-if="snapshots.length > 0" class="snapshot-empty">
-    {{ props.displayCurrency === 'USD' ? '目前的歷史快照沒有可用匯率，切換回台幣即可查看。' : '目前沒有可顯示的資產快照。' }}
+    {{ props.displayCurrency === 'USD' ? '目前的歷史快照沒有可用匯率，切回台幣就能查看。' : '目前還沒有可顯示的資產快照。' }}
   </p>
-  <p v-else class="snapshot-empty">第一筆快照會在登入並完成行情更新後留下。</p>
+  <p v-else class="snapshot-empty">登入並更新行情後，系統每天會留下第一筆快照。</p>
 </template>
 
 <style scoped>

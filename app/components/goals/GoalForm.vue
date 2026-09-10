@@ -46,7 +46,7 @@ watch(() => props.goal, resetForm, { immediate: true })
 <template>
   <form class="goal-form" @submit.prevent="submit">
     <div class="goal-form-field goal-form-name">
-      <label for="goal-name">目標名稱</label>
+      <label for="goal-name">想完成什麼？</label>
       <input
         id="goal-name"
         v-model="form.name"
@@ -57,7 +57,7 @@ watch(() => props.goal, resetForm, { immediate: true })
       >
     </div>
     <div class="goal-form-field">
-      <label for="goal-target-amount">目標金額（TWD）</label>
+      <label for="goal-target-amount">希望準備多少（TWD）</label>
       <input
         id="goal-target-amount"
         v-model="form.targetAmount"
@@ -69,7 +69,7 @@ watch(() => props.goal, resetForm, { immediate: true })
       >
     </div>
     <div class="goal-form-field">
-      <label for="goal-current-amount">目前累積（TWD）</label>
+      <label for="goal-current-amount">目前已經有多少（TWD）</label>
       <input
         id="goal-current-amount"
         v-model="form.currentAmount"
@@ -81,15 +81,15 @@ watch(() => props.goal, resetForm, { immediate: true })
       >
     </div>
     <div class="goal-form-field">
-      <label for="goal-target-date">目標日期</label>
+      <label for="goal-target-date">希望哪天完成？</label>
       <input id="goal-target-date" v-model="form.targetDate" type="date" required>
     </div>
     <p v-if="props.error" class="goal-form-message goal-form-message-error" role="alert">{{ props.error }}</p>
     <div class="goal-form-actions">
       <button class="goal-form-submit" type="submit" :disabled="props.saving">
-        {{ props.saving ? '保存中…' : props.goal ? '更新目標' : '保存目標' }}
+        {{ props.saving ? '儲存中…' : props.goal ? '更新目標' : '記下這個目標' }}
       </button>
-      <button v-if="props.goal" class="goal-form-cancel" type="button" :disabled="props.saving" @click="emit('cancel')">取消編輯</button>
+      <button v-if="props.goal" class="goal-form-cancel" type="button" :disabled="props.saving" @click="emit('cancel')">取消修改</button>
     </div>
   </form>
 </template>

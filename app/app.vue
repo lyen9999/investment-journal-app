@@ -164,7 +164,7 @@ useHead({
   meta: [
     {
       name: 'description',
-      content: '用日常、親切、看得懂的方式，記下自己的投資狀態。',
+      content: '用日常、看得懂的方式，記下自己的投資狀態。',
     },
   ],
 })
@@ -260,18 +260,18 @@ const demoWatchConditions: WatchCondition[] = [
 ]
 
 const defaultTodayConclusion: TodayConclusion = {
-  conclusion: '登入後，這裡會根據你的投資資料整理今天的結論。',
+  conclusion: '登入後，這裡會根據你的投資資料，整理一段今天的結論。',
   details: [
-    '結論只整理目前已載入的投資組合與行情資料。',
-    '這裡不提供買賣建議，也不替你做決定。',
+    '這段結論只根據目前載入的投資組合和行情資料。',
+    '它不替你下買賣決定，你可以把它當成今天的資料整理。',
   ],
   generatedAt: '',
 }
 
 const defaultNewsSummary: NewsSummary = {
-  conclusion: '登入後，這裡會整理和你目前持股相關的新聞。',
+  conclusion: '登入後，這裡會整理和你目前持股有關的新聞。',
   highlights: [],
-  disclaimer: '新聞摘要只協助你快速了解背景，不代表買賣建議。',
+  disclaimer: '新聞摘要只幫你快速了解背景，不代表買賣建議。',
   translatedTitles: [],
   generatedAt: '',
 }
@@ -375,24 +375,24 @@ const routeSection = computed<RouteSection>(() => {
 
 const routePageMeta = computed(() => {
   const pages: Record<RouteSection, { kicker: string; title: string; description: string }> = {
-    today: { kicker: '今日一覽', title: '把今天的投資資料放在一起看。', description: '先看整體狀態，再決定今天要不要多做一件事。' },
-    news: { kicker: '新聞整理', title: '只留下和你有關的消息。', description: '把外面的聲音整理成可以慢慢讀的背景。' },
-    portfolio: { kicker: '我的投資', title: '看見現在站在哪裡。', description: '用目前的持股與現金，對照自己的配置。' },
-    goals: { kicker: '生活目標', title: '投資最後還是要回到生活。', description: '記下正在靠近的方向，不急著替未來下結論。' },
-    snapshots: { kicker: '資產快照', title: '留下每一天的資產位置。', description: '用簡單的時間線，看見變化而不是追逐變化。' },
-    transactions: { kicker: '交易紀錄', title: '把做過的決定留在這裡。', description: '完整記錄買進、賣出與當時的想法。' },
-    notes: { kicker: '投資筆記', title: '留一頁給還沒想完的事。', description: '沒有交易也可以寫，觀察本身就是一種累積。' },
-    attention: { kicker: '需要留意', title: '把要觀察的條件寫清楚。', description: '提醒自己回來看，不讓短期雜訊替你做決定。' },
-    market: { kicker: '市場背景', title: '先讀天氣，再看手上的傘。', description: '用幾個主要指標，補上今天市場的背景。' },
-    account: { kicker: '我的帳號', title: '看清楚自己的登入與使用狀態。', description: '帳號資料只用來確認身分與使用權限。' },
-    admin: { kicker: '管理者', title: '把帳號與系統照顧好。', description: '只處理必要的管理工作，不查看任何人的投資內容。' },
+    today: { kicker: '今日一覽', title: '今天，先看看自己的投資。', description: '把投資狀態、生活目標和市場背景放在一起，慢慢看就好。' },
+    news: { kicker: '新聞整理', title: '今天有哪些消息值得看？', description: '只留下和持股有關的背景，想多看再展開。' },
+    portfolio: { kicker: '我的投資', title: '我的投資，現在是什麼樣子？', description: '看持股、現金和未實現損益，先掌握現況。' },
+    goals: { kicker: '生活目標', title: '投資是為了生活裡的哪些事？', description: '記下想靠近的目標，定期看看現在走到哪裡。' },
+    snapshots: { kicker: '資產快照', title: '讓每天的變化留下來。', description: '用時間線回看資產位置，不用追著每一天的起伏跑。' },
+    transactions: { kicker: '交易紀錄', title: '把做過的交易記在這裡。', description: '記下買進、賣出和當時的想法，之後比較容易回頭看。' },
+    notes: { kicker: '投資筆記', title: '把當下的想法留給未來的自己。', description: '今天沒有交易也可以寫，觀察和感受都值得留下。' },
+    attention: { kicker: '需要留意', title: '哪些事想提醒自己回來看？', description: '設定一個條件，等每日收盤資料出現時再回來確認。' },
+    market: { kicker: '市場背景', title: '今天的市場大概是什麼天氣？', description: '看主要指標和資料日期，先了解背景，再決定要不要做什麼。' },
+    account: { kicker: '我的帳號', title: '帳號和資料，都在這裡看。', description: '確認登入、儲存方式和帳號狀態。' },
+    admin: { kicker: '管理者', title: '管理帳號和系統設定。', description: '只處理使用權限與運作狀態，不查看投資內容。' },
   }
   return pages[routeSection.value]
 })
 
 const pageKicker = computed(() => routeSection.value === 'today'
   ? todayLabel.value
-  : `投資日誌 / ${routePageMeta.value.kicker}`)
+  : `投資日誌・${routePageMeta.value.kicker}`)
 
 const defaultModuleOrder: ModuleKey[] = [
   'summary',
@@ -597,7 +597,7 @@ const quoteFreshnessMessage = computed(() => {
   if (quoteStaleKeys.value.size === 0) return ''
 
   const labels = [...quoteStaleKeys.value].map((key) => holdingNames[key] ?? key.split(':')[1] ?? key)
-  return `部分行情資料可能過舊：${labels.join('、')}。`
+  return `有些行情日期比較早：${labels.join('、')}。`
 })
 
 const exchangeRateStale = computed(() =>
@@ -617,7 +617,7 @@ const newsSummaryStale = computed(() => {
 
 const newsFreshnessMessage = computed(() => {
   if (newsFreshness.value === 'stale') return '新聞資料已超過 6 小時，可能不是最新消息。'
-  if (newsSummaryStale.value) return '新聞 AI 摘要可能過舊，請更新新聞後再閱讀。'
+  if (newsSummaryStale.value) return '新聞 AI 摘要日期比較早，請更新新聞後再閱讀。'
   return ''
 })
 
@@ -643,8 +643,8 @@ const todayConclusionSourcesStale = computed(() =>
 )
 
 const todayConclusionFreshnessMessage = computed(() => {
-  if (todayConclusionSourcesStale.value) return '資料仍有過舊項目，AI 今日結論暫不重新生成。'
-  if (todayConclusionStale.value) return '這份結論是根據較舊資料整理，更新資料後會重新生成。'
+  if (todayConclusionSourcesStale.value) return '有些資料日期比較早，AI 今日結論先不重新整理。'
+  if (todayConclusionStale.value) return '這段結論是根據較早的資料整理，更新資料後會重新整理。'
   return ''
 })
 
@@ -671,7 +671,7 @@ const currentTransactionCount = computed(() =>
 )
 
 const transactionCountLabel = computed(() =>
-  currentTransactionCount.value > 0 ? `${currentTransactionCount.value} 筆` : '尚未建立',
+  currentTransactionCount.value > 0 ? `${currentTransactionCount.value} 筆` : '還沒有',
 )
 
 const editingTransaction = computed(() =>
@@ -679,11 +679,11 @@ const editingTransaction = computed(() =>
 )
 
 const goalCountLabel = computed(() =>
-  goals.value.length > 0 ? `${goals.value.length} 個` : '尚未建立',
+  goals.value.length > 0 ? `${goals.value.length} 個` : '還沒有',
 )
 
 const watchCountLabel = computed(() =>
-  watchConditions.value.length > 0 ? `${watchConditions.value.length} 筆` : '尚未建立',
+  watchConditions.value.length > 0 ? `${watchConditions.value.length} 筆` : '還沒有',
 )
 
 const editingGoal = computed(() =>
@@ -706,11 +706,11 @@ const formatPercent = (value: number | null): string =>
 
 function dailyStatusLabel(status: DailyDataStatusValue): string {
   return {
-    pending: '處理中',
+    pending: '整理中',
     success: '已完成',
-    partial: '部分完成',
-    failed: '失敗',
-    skipped: '未處理',
+    partial: '完成一部分',
+    failed: '這次失敗',
+    skipped: '這次略過',
   }[status]
 }
 
@@ -906,11 +906,11 @@ async function evaluateWatchConditions(
 
     if (triggeredSymbols.length > 0) {
       watchSuccess.value = triggeredSymbols.length === 1
-        ? `${triggeredSymbols[0]} 的價格條件已觸發，請查看「需要留意」。`
-        : `${triggeredSymbols.length} 個價格條件已觸發，請查看「需要留意」。`
+        ? `${triggeredSymbols[0]} 的價格條件已到，回「需要留意」看看。`
+        : `${triggeredSymbols.length} 個價格條件已到，回「需要留意」看看。`
     }
   } catch (error) {
-    watchError.value = error instanceof Error ? error.message : '需要留意的條件無法更新'
+    watchError.value = error instanceof Error ? error.message : '需要留意的條件目前無法更新'
   }
 }
 
@@ -1045,7 +1045,7 @@ async function loadMarketPrices(state: PortfolioState): Promise<void> {
     }
     quoteUpdatedAt.value = data.fetchedAt
     if (data.failed.length > 0) {
-      quoteError.value = '部分標的的最新價格暫時無法更新，畫面先使用最後可用價格。'
+      quoteError.value = '有些標的的行情暫時更新不了，先顯示最後一筆可用價格。'
     }
     await evaluateWatchConditions(data.prices, data.dataDates, data.fetchedAt)
   } catch {
@@ -1053,7 +1053,7 @@ async function loadMarketPrices(state: PortfolioState): Promise<void> {
       ...pricesForPortfolio(state),
       ...marketPrices.value,
     }
-    quoteError.value = '最新價格暫時無法更新，畫面先使用最後可用價格。'
+    quoteError.value = '行情暫時更新不了，先顯示最後一筆可用價格。'
   } finally {
     quoteLoading.value = false
   }
@@ -1079,7 +1079,7 @@ async function loadExchangeRate(force = false): Promise<void> {
       exchangeRate.value = await requestExchangeRate(true)
     }
   } catch {
-    exchangeRateError.value = '匯率目前無法更新，會保留最後可用資料。'
+    exchangeRateError.value = '匯率暫時更新不了，先保留最後一筆可用資料。'
   } finally {
     exchangeRateLoading.value = false
   }
@@ -1129,7 +1129,7 @@ async function loadJournalEntries(userId: string): Promise<void> {
       updatedAt: entry.updated_at,
     }))
   } catch (error) {
-    journalError.value = error instanceof Error ? error.message : '無法讀取投資筆記'
+    journalError.value = error instanceof Error ? error.message : '投資筆記目前讀不到'
   } finally {
     journalLoading.value = false
   }
@@ -1153,7 +1153,7 @@ async function loadGoals(userId: string): Promise<void> {
     if (error) throw error
     goals.value = (data ?? []).map(parseGoalRow)
   } catch (error) {
-    goalError.value = error instanceof Error ? error.message : '無法讀取生活目標'
+    goalError.value = error instanceof Error ? error.message : '生活目標目前讀不到'
   } finally {
     goalLoading.value = false
   }
@@ -1177,7 +1177,7 @@ async function loadWatchConditions(userId: string): Promise<void> {
     if (error) throw error
     watchConditions.value = (data ?? []).map(parseWatchConditionRow)
   } catch (error) {
-    watchError.value = error instanceof Error ? error.message : '無法讀取需要留意的條件'
+    watchError.value = error instanceof Error ? error.message : '需要留意的條件目前讀不到'
   } finally {
     watchLoading.value = false
   }
@@ -1207,7 +1207,7 @@ async function loadTodayConclusion(): Promise<void> {
     })
     todayConclusion.value = { ...data, source: 'live' }
   } catch {
-    todayConclusionError.value = 'AI 今日結論目前無法生成，先顯示資料狀態。'
+    todayConclusionError.value = 'AI 今日結論目前整理不了，先顯示資料狀態。'
   } finally {
     todayConclusionLoading.value = false
   }
@@ -1280,7 +1280,7 @@ async function loadDailyBatchState(userId: string): Promise<void> {
     }
   } catch {
     dailyDataStatus.value = null
-    dailyDataStatusError.value = '每日批次資料目前無法讀取，先使用即時整理。'
+    dailyDataStatusError.value = '每日整理的狀態目前讀不到，先使用即時整理。'
     await loadTodayConclusion()
   } finally {
     dailyDataStatusLoading.value = false
@@ -1318,7 +1318,7 @@ async function loadNewsSummary(): Promise<void> {
       translatedTitle: summary.translatedTitles[index] || article.title,
     }))
   } catch {
-    newsError.value = '新聞來源或 AI 摘要目前無法更新，請確認 NewsAPI 與 Gemini API 金鑰後再試。'
+    newsError.value = '新聞來源或 AI 摘要目前更新不了，請確認服務設定後再試。'
   } finally {
     newsLoading.value = false
   }
@@ -1341,7 +1341,7 @@ async function loadAssetSnapshots(userId: string): Promise<void> {
     if (error) throw error
     assetSnapshots.value = (data ?? []).map(parseAssetSnapshotRow)
   } catch (error) {
-    snapshotError.value = error instanceof Error ? error.message : '無法讀取每日資產快照'
+    snapshotError.value = error instanceof Error ? error.message : '每日資產快照目前讀不到'
   } finally {
     snapshotLoading.value = false
   }
@@ -1350,12 +1350,12 @@ async function loadAssetSnapshots(userId: string): Promise<void> {
 async function captureDailyAssetSnapshot(): Promise<void> {
   if (!supabase || !currentUser.value || isPreviewPortfolio.value || !portfolioId.value) return
   if (quoteError.value) {
-    snapshotError.value = '行情更新不完整，今天暫不建立資產快照。'
+    snapshotError.value = '行情還沒更新完整，今天先不建立資產快照。'
     return
   }
   const rate = exchangeRate.value
   if (hasForeignCurrency.value && (!rate || !rate.rateDate)) {
-    snapshotError.value = '匯率尚未取得，今天暫不建立資產快照。'
+    snapshotError.value = '匯率還沒取得，今天先不建立資產快照。'
     return
   }
 
@@ -1393,7 +1393,7 @@ async function refreshDailyAssetSnapshots(userId: string): Promise<void> {
   try {
     await captureDailyAssetSnapshot()
   } catch (error) {
-    snapshotError.value = error instanceof Error ? error.message : '今日資產快照無法保存'
+    snapshotError.value = error instanceof Error ? error.message : '今天的資產快照儲存不了'
   }
   const captureError = snapshotError.value
   await loadAssetSnapshots(userId)
@@ -1412,13 +1412,13 @@ async function loadAccountProfile(): Promise<boolean> {
     accountProfile.value = profile
     if (profile.status !== 'active') {
       resetPreviewState()
-      authError.value = '此帳號目前已停用，資料仍保留；請聯絡管理者。'
+      authError.value = '這個帳號目前已停用，資料還在；請聯絡管理者。'
       return false
     }
     return true
   } catch (error) {
     accountProfile.value = null
-    authError.value = error instanceof Error ? error.message : '無法確認帳號使用狀態'
+    authError.value = error instanceof Error ? error.message : '帳號使用狀態目前確認不了'
     return false
   } finally {
     accountLoading.value = false
@@ -1482,7 +1482,7 @@ async function loadCloudPortfolio(userId: string): Promise<void> {
     await loadNewsSummary()
     await loadDailyBatchState(userId)
   } catch (error) {
-    authError.value = error instanceof Error ? error.message : '無法讀取 Supabase 資料'
+    authError.value = error instanceof Error ? error.message : '雲端資料目前讀不到'
   } finally {
     dataLoading.value = false
   }
@@ -1518,7 +1518,7 @@ async function saveGoal(draft: GoalDraft): Promise<void> {
   goalSuccess.value = ''
 
   if (!supabase || !currentUser.value) {
-    goalError.value = '請先使用 Google 登入，才能保存生活目標'
+    goalError.value = '請先用 Google 登入，才能儲存生活目標。'
     return
   }
 
@@ -1526,7 +1526,7 @@ async function saveGoal(draft: GoalDraft): Promise<void> {
   try {
     normalized = normalizeGoalDraft(draft)
   } catch (error) {
-    goalError.value = error instanceof Error ? error.message : '請檢查生活目標資料'
+    goalError.value = error instanceof Error ? error.message : '請檢查生活目標的內容。'
     return
   }
 
@@ -1563,9 +1563,9 @@ async function saveGoal(draft: GoalDraft): Promise<void> {
           a.targetDate.localeCompare(b.targetDate) || a.createdAt.localeCompare(b.createdAt),
         )
     cancelGoalForm()
-    goalSuccess.value = wasEditing ? '生活目標已更新' : '生活目標已保存'
+    goalSuccess.value = wasEditing ? '生活目標已更新。' : '生活目標已儲存。'
   } catch (error) {
-    goalError.value = error instanceof Error ? error.message : '生活目標無法保存或更新'
+    goalError.value = error instanceof Error ? error.message : '生活目標目前儲存不了。'
   } finally {
     goalSaving.value = false
   }
@@ -1573,10 +1573,10 @@ async function saveGoal(draft: GoalDraft): Promise<void> {
 
 async function deleteGoal(goal: Goal): Promise<void> {
   if (!supabase || !currentUser.value) {
-    goalError.value = '請先使用 Google 登入'
+    goalError.value = '請先用 Google 登入。'
     return
   }
-  if (!window.confirm(`確定要刪除「${goal.name}」嗎？刪除後無法復原。`)) return
+  if (!window.confirm(`要刪除「${goal.name}」嗎？刪除後就不能復原了。`)) return
 
   goalError.value = ''
   goalSuccess.value = ''
@@ -1593,9 +1593,9 @@ async function deleteGoal(goal: Goal): Promise<void> {
 
     goals.value = goals.value.filter((item) => item.id !== goal.id)
     if (editingGoalId.value === goal.id) cancelGoalForm()
-    goalSuccess.value = '生活目標已刪除'
+    goalSuccess.value = '生活目標已刪除。'
   } catch (error) {
-    goalError.value = error instanceof Error ? error.message : '生活目標無法刪除'
+    goalError.value = error instanceof Error ? error.message : '生活目標目前刪除不了。'
   } finally {
     deletingGoalId.value = null
   }
@@ -1622,7 +1622,7 @@ async function saveWatchCondition(draft: WatchConditionDraft): Promise<void> {
   watchSuccess.value = ''
 
   if (!supabase || !currentUser.value) {
-    watchError.value = '請先使用 Google 登入，才能保存需要留意的條件'
+    watchError.value = '請先用 Google 登入，才能儲存需要留意的條件。'
     return
   }
 
@@ -1630,7 +1630,7 @@ async function saveWatchCondition(draft: WatchConditionDraft): Promise<void> {
   try {
     normalized = normalizeWatchConditionDraft(draft)
   } catch (error) {
-    watchError.value = error instanceof Error ? error.message : '請檢查需要留意的條件'
+    watchError.value = error instanceof Error ? error.message : '請檢查需要留意的條件。'
     return
   }
 
@@ -1648,10 +1648,10 @@ async function saveWatchCondition(draft: WatchConditionDraft): Promise<void> {
     const savedCondition = parseWatchConditionRow(data)
     watchConditions.value = [savedCondition, ...watchConditions.value]
     cancelWatchForm()
-    watchSuccess.value = '需要留意的條件已保存'
+    watchSuccess.value = '需要留意的條件已儲存。'
     void loadMarketPrices(portfolio.value)
   } catch (error) {
-    watchError.value = error instanceof Error ? error.message : '需要留意的條件無法保存'
+    watchError.value = error instanceof Error ? error.message : '需要留意的條件目前儲存不了。'
   } finally {
     watchSaving.value = false
   }
@@ -1659,7 +1659,7 @@ async function saveWatchCondition(draft: WatchConditionDraft): Promise<void> {
 
 async function markWatchConditionViewed(condition: WatchCondition): Promise<void> {
   if (!supabase || !currentUser.value) {
-    watchError.value = '請先使用 Google 登入'
+    watchError.value = '請先用 Google 登入。'
     return
   }
   if (!condition.enabled || condition.evaluationState !== 'attention' || condition.viewedAt) return
@@ -1686,9 +1686,9 @@ async function markWatchConditionViewed(condition: WatchCondition): Promise<void
     watchConditions.value = watchConditions.value.map((item) =>
       item.id === savedCondition.id ? savedCondition : item,
     )
-    watchSuccess.value = '已標記為查看過'
+    watchSuccess.value = '已標記為看過。'
   } catch (error) {
-    watchError.value = error instanceof Error ? error.message : '狀態無法更新'
+    watchError.value = error instanceof Error ? error.message : '狀態目前更新不了。'
   } finally {
     updatingWatchConditionId.value = null
   }
@@ -1696,7 +1696,7 @@ async function markWatchConditionViewed(condition: WatchCondition): Promise<void
 
 async function toggleWatchConditionEnabled(condition: WatchCondition): Promise<void> {
   if (!supabase || !currentUser.value) {
-    watchError.value = '請先使用 Google 登入'
+    watchError.value = '請先用 Google 登入。'
     return
   }
 
@@ -1722,9 +1722,9 @@ async function toggleWatchConditionEnabled(condition: WatchCondition): Promise<v
     watchConditions.value = watchConditions.value.map((item) =>
       item.id === savedCondition.id ? savedCondition : item,
     )
-    watchSuccess.value = savedCondition.enabled ? '條件已重新啟用' : '條件已停用'
+    watchSuccess.value = savedCondition.enabled ? '條件已重新開啟。' : '條件已暫停。'
   } catch (error) {
-    watchError.value = error instanceof Error ? error.message : '狀態無法更新'
+    watchError.value = error instanceof Error ? error.message : '狀態目前更新不了。'
   } finally {
     updatingWatchConditionId.value = null
   }
@@ -1735,11 +1735,11 @@ async function saveJournalEntry(): Promise<void> {
   journalSuccess.value = ''
 
   if (!supabase || !currentUser.value) {
-    journalError.value = '請先使用 Google 登入，才能保存投資筆記'
+    journalError.value = '請先用 Google 登入，才能儲存投資筆記。'
     return
   }
   if (!journalForm.entryDate || !journalForm.content.trim()) {
-    journalError.value = '請填寫日期與筆記內容'
+    journalError.value = '請填寫日期和筆記內容。'
     return
   }
 
@@ -1789,9 +1789,9 @@ async function saveJournalEntry(): Promise<void> {
       : [savedEntry, ...journalEntries.value]
     const wasEditing = Boolean(editingJournalId.value)
     cancelJournalEdit()
-    journalSuccess.value = wasEditing ? '這段投資筆記已更新' : '這段投資筆記已保存'
+    journalSuccess.value = wasEditing ? '這段投資筆記已更新。' : '這段投資筆記已儲存。'
   } catch (error) {
-    journalError.value = error instanceof Error ? error.message : '投資筆記無法保存或更新'
+    journalError.value = error instanceof Error ? error.message : '投資筆記目前儲存不了。'
   } finally {
     journalSaving.value = false
   }
@@ -1799,7 +1799,7 @@ async function saveJournalEntry(): Promise<void> {
 
 async function summarizeJournalEntry(entry: JournalEntry): Promise<void> {
   if (!supabase || !currentUser.value) {
-    journalError.value = '請先使用 Google 登入'
+    journalError.value = '請先用 Google 登入。'
     return
   }
 
@@ -1822,7 +1822,7 @@ async function summarizeJournalEntry(entry: JournalEntry): Promise<void> {
       .maybeSingle()
 
     if (error) throw error
-    if (!data) throw new Error('這篇筆記已被修改，請重新整理後再產生摘要')
+    if (!data) throw new Error('這篇筆記剛被修改，請重新整理後再產生摘要。')
 
     const savedEntry: JournalEntry = {
       id: data.id,
@@ -1835,9 +1835,9 @@ async function summarizeJournalEntry(entry: JournalEntry): Promise<void> {
     journalEntries.value = journalEntries.value.map((item) =>
       item.id === savedEntry.id ? savedEntry : item,
     )
-    journalSuccess.value = '這篇筆記已整理成一句重點'
+    journalSuccess.value = '這篇筆記已整理成一句重點。'
   } catch (error) {
-    journalError.value = error instanceof Error ? error.message : 'AI 筆記整理暫時無法完成'
+    journalError.value = error instanceof Error ? error.message : 'AI 筆記目前整理不了。'
   } finally {
     summarizingJournalId.value = null
   }
@@ -1859,10 +1859,10 @@ function cancelJournalEdit(): void {
 
 async function deleteJournalEntry(entry: JournalEntry): Promise<void> {
   if (!supabase || !currentUser.value) {
-    journalError.value = '請先使用 Google 登入'
+    journalError.value = '請先用 Google 登入。'
     return
   }
-  if (!window.confirm('確定要刪除這篇投資筆記嗎？刪除後無法復原。')) return
+  if (!window.confirm('要刪除這篇投資筆記嗎？刪除後就不能復原了。')) return
 
   journalError.value = ''
   journalSuccess.value = ''
@@ -1879,9 +1879,9 @@ async function deleteJournalEntry(entry: JournalEntry): Promise<void> {
 
     journalEntries.value = journalEntries.value.filter((item) => item.id !== entry.id)
     if (editingJournalId.value === entry.id) cancelJournalEdit()
-    journalSuccess.value = '投資筆記已刪除'
+    journalSuccess.value = '投資筆記已刪除。'
   } catch (error) {
-    journalError.value = error instanceof Error ? error.message : '投資筆記無法刪除'
+    journalError.value = error instanceof Error ? error.message : '投資筆記目前刪除不了。'
   } finally {
     deletingJournalId.value = null
   }
@@ -1889,11 +1889,11 @@ async function deleteJournalEntry(entry: JournalEntry): Promise<void> {
 
 async function ensureCloudPortfolio(): Promise<string> {
   if (!supabase || !currentUser.value) {
-    throw new Error('請先使用 Google 登入')
+    throw new Error('請先用 Google 登入。')
   }
   if (portfolioId.value) return portfolioId.value
   if (!initialPortfolio.value) {
-    throw new Error('請先設定起始資產')
+    throw new Error('請先設定起始資產。')
   }
 
   const { data, error } = await supabase
@@ -1915,7 +1915,7 @@ async function persistTrade(
   occurredAt: string,
 ): Promise<LedgerMutation> {
   if (!supabase || !currentUser.value) {
-    throw new Error('請先使用 Google 登入')
+    throw new Error('請先用 Google 登入。')
   }
 
   const currentPortfolioId = await ensureCloudPortfolio()
@@ -1944,7 +1944,7 @@ async function saveDisplayCurrency(next: Currency): Promise<void> {
 
   if ((next === 'USD' || hasForeignCurrency.value) && !effectiveUsdToTwd.value) {
     displayCurrency.value = previous
-    displayCurrencyError.value = '匯率尚未取得，暫時無法切換顯示幣別。'
+    displayCurrencyError.value = '匯率還沒取得，暫時無法切換顯示幣別。'
     return
   }
 
@@ -1967,7 +1967,7 @@ async function saveDisplayCurrency(next: Currency): Promise<void> {
     void loadTodayConclusion()
   } catch {
     displayCurrency.value = previous
-    displayCurrencyError.value = '顯示幣別無法保存，請稍後再試。'
+    displayCurrencyError.value = '顯示幣別儲存不了，請稍後再試。'
   } finally {
     displayCurrencySaving.value = false
   }
@@ -1975,7 +1975,7 @@ async function saveDisplayCurrency(next: Currency): Promise<void> {
 
 function toggleTradeForm(): void {
   if (!initialPortfolio.value && currentUser.value) {
-    tradeError.value = '請先設定起始資產，才能開始建立交易紀錄'
+    tradeError.value = '請先設定起始資產，才能開始記交易。'
     return
   }
   editingInitialPortfolio.value = false
@@ -2033,7 +2033,7 @@ async function saveInitialPortfolio(state: PortfolioState): Promise<void> {
   tradeSuccess.value = ''
 
   if (!supabase || !currentUser.value) {
-    tradeError.value = '請先使用 Google 登入，才能設定起始資產'
+    tradeError.value = '請先用 Google 登入，才能設定起始資產。'
     return
   }
 
@@ -2071,10 +2071,10 @@ async function saveInitialPortfolio(state: PortfolioState): Promise<void> {
     await loadMarketPrices(mutation.state)
     await refreshDailyAssetSnapshots(currentUser.value.id)
     tradeSuccess.value = initialPortfolioVersion.value > 1
-      ? '起算資產已修正，投資組合已重新計算'
-      : '起始資產已設定，可以開始編輯交易紀錄'
+      ? '起算資產已修正，投資組合重新算好了。'
+      : '起始資產已設定，可以開始記交易了。'
   } catch (error) {
-    tradeError.value = error instanceof Error ? error.message : '起始資產無法保存，請檢查資料'
+    tradeError.value = error instanceof Error ? error.message : '起始資產儲存不了，請檢查資料。'
   } finally {
     settingInitialPortfolio.value = false
   }
@@ -2085,18 +2085,18 @@ async function submitTrade(draft: TradeDraft): Promise<void> {
   tradeSuccess.value = ''
 
   if (authLoading.value || dataLoading.value) {
-    tradeError.value = '正在確認登入與資料狀態，請稍候再試'
+    tradeError.value = '正在確認登入和資料狀態，請等一下再試。'
     return
   }
   if (!supabase || !currentUser.value) {
-    tradeError.value = '請先使用 Google 登入，才能保存交易紀錄'
+    tradeError.value = '請先用 Google 登入，才能儲存交易紀錄。'
     return
   }
 
   savingTrade.value = true
 
   try {
-    if (!initialPortfolio.value) throw new Error('請先設定起始資產')
+    if (!initialPortfolio.value) throw new Error('請先設定起始資產。')
     const trade = tradeFromDraft(draft)
     replayTrades(initialPortfolio.value, [
       ...transactions.value,
@@ -2110,7 +2110,7 @@ async function submitTrade(draft: TradeDraft): Promise<void> {
     ])
     const priceKey = holdingKey(trade.market, trade.symbol)
     const mutation = await persistTrade(trade, draft.occurredAt)
-    if (!mutation.trade) throw new Error('Supabase 未回傳交易紀錄')
+    if (!mutation.trade) throw new Error('雲端資料沒有回傳交易紀錄。')
 
     marketPrices.value = {
       ...marketPrices.value,
@@ -2125,10 +2125,10 @@ async function submitTrade(draft: TradeDraft): Promise<void> {
       await loadTodayConclusion()
       await loadNewsSummary()
     })()
-    tradeSuccess.value = `${trade.side === 'buy' ? '買入' : '賣出'} ${trade.symbol} 已記錄`
+    tradeSuccess.value = `${trade.side === 'buy' ? '買入' : '賣出'} ${trade.symbol} 已記下。`
     showTradeForm.value = false
   } catch (error) {
-    tradeError.value = error instanceof Error ? error.message : '交易無法保存，請檢查輸入內容'
+    tradeError.value = error instanceof Error ? error.message : '交易儲存不了，請檢查輸入內容。'
   } finally {
     savingTrade.value = false
   }
@@ -2136,7 +2136,7 @@ async function submitTrade(draft: TradeDraft): Promise<void> {
 
 async function updateTransaction(draft: TradeDraft): Promise<void> {
   if (!supabase || !currentUser.value || !portfolioId.value || !initialPortfolio.value || !editingTransaction.value) {
-    tradeError.value = '請先使用 Google 登入並設定起始資產'
+    tradeError.value = '請先用 Google 登入並設定起始資產。'
     return
   }
 
@@ -2147,7 +2147,7 @@ async function updateTransaction(draft: TradeDraft): Promise<void> {
   try {
     const trade = tradeFromDraft(draft)
     const previousTrade = editingTransaction.value
-    if (!previousTrade) throw new Error('找不到要編輯的有效交易')
+    if (!previousTrade) throw new Error('找不到要編輯的有效交易。')
     const nextTransactions = transactions.value.map((transaction) =>
       transaction.id === editingTransaction.value?.id
         ? { ...transaction, status: 'superseded' as const }
@@ -2179,7 +2179,7 @@ async function updateTransaction(draft: TradeDraft): Promise<void> {
     })
     if (error) throw error
     const mutation = parseLedgerMutation(data)
-    if (!mutation.trade) throw new Error('Supabase 未回傳更新後的交易紀錄')
+    if (!mutation.trade) throw new Error('雲端資料沒有回傳更新後的交易紀錄。')
 
     applyLedgerMutation(mutation)
     transactions.value = sortTransactions([
@@ -2190,10 +2190,10 @@ async function updateTransaction(draft: TradeDraft): Promise<void> {
     ])
     marketPrices.value = { ...marketPrices.value, [holdingKey(trade.market, trade.symbol)]: trade.price }
     cancelTransactionEdit()
-    tradeSuccess.value = '交易紀錄已更新，投資組合已重新計算'
+    tradeSuccess.value = '交易紀錄已更新，投資組合重新算好了。'
     void loadMarketPrices(mutation.state)
   } catch (error) {
-    tradeError.value = error instanceof Error ? error.message : '交易紀錄無法更新'
+    tradeError.value = error instanceof Error ? error.message : '交易紀錄目前更新不了。'
   } finally {
     savingTrade.value = false
   }
@@ -2201,11 +2201,11 @@ async function updateTransaction(draft: TradeDraft): Promise<void> {
 
 async function voidTransaction(transaction: TransactionRecord): Promise<void> {
   if (!supabase || !currentUser.value || !portfolioId.value || !initialPortfolio.value) {
-    tradeError.value = '請先使用 Google 登入並設定起始資產'
+    tradeError.value = '請先用 Google 登入並設定起始資產。'
     return
   }
   if (transaction.status === 'voided' || transaction.status === 'superseded') return
-  if (!window.confirm(`確定要將 ${transaction.symbol} 的這筆交易作廢嗎？資料會保留，也可以之後恢復。`)) return
+  if (!window.confirm(`要把 ${transaction.symbol} 的這筆交易作廢嗎？資料會保留，之後也能恢復。`)) return
 
   tradeError.value = ''
   tradeSuccess.value = ''
@@ -2223,15 +2223,15 @@ async function voidTransaction(transaction: TransactionRecord): Promise<void> {
     })
     if (error) throw error
     const mutation = parseLedgerMutation(data)
-    if (!mutation.trade) throw new Error('Supabase 未回傳作廢後的交易紀錄')
+    if (!mutation.trade) throw new Error('雲端資料沒有回傳作廢後的交易紀錄。')
 
     applyLedgerMutation(mutation)
     transactions.value = transactions.value.map((item) => item.id === transaction.id ? mutation.trade! : item)
     if (editingTransactionId.value === transaction.id) cancelTransactionEdit()
-    tradeSuccess.value = '交易已作廢，投資組合已重新計算'
+    tradeSuccess.value = '交易已作廢，投資組合重新算好了。'
     void loadMarketPrices(mutation.state)
   } catch (error) {
-    tradeError.value = error instanceof Error ? error.message : '交易無法作廢'
+    tradeError.value = error instanceof Error ? error.message : '交易目前作廢不了。'
   } finally {
     processingTransactionId.value = null
   }
@@ -2239,7 +2239,7 @@ async function voidTransaction(transaction: TransactionRecord): Promise<void> {
 
 async function restoreTransaction(transaction: TransactionRecord): Promise<void> {
   if (!supabase || !currentUser.value || !portfolioId.value || !initialPortfolio.value) {
-    tradeError.value = '請先使用 Google 登入並設定起始資產'
+    tradeError.value = '請先用 Google 登入並設定起始資產。'
     return
   }
   if (transaction.status !== 'voided') return
@@ -2267,7 +2267,7 @@ async function restoreTransaction(transaction: TransactionRecord): Promise<void>
     })
     if (error) throw error
     const mutation = parseLedgerMutation(data)
-    if (!mutation.trade) throw new Error('Supabase 未回傳恢復後的交易紀錄')
+    if (!mutation.trade) throw new Error('雲端資料沒有回傳恢復後的交易紀錄。')
 
     applyLedgerMutation(mutation)
     transactions.value = sortTransactions([
@@ -2276,10 +2276,10 @@ async function restoreTransaction(transaction: TransactionRecord): Promise<void>
         : item),
       mutation.trade,
     ])
-    tradeSuccess.value = '交易已恢復為有效版本，投資組合已重新計算'
+    tradeSuccess.value = '交易已恢復為有效版本，投資組合重新算好了。'
     void loadMarketPrices(mutation.state)
   } catch (error) {
-    tradeError.value = error instanceof Error ? error.message : '交易無法恢復'
+    tradeError.value = error instanceof Error ? error.message : '交易目前恢復不了。'
   } finally {
     processingTransactionId.value = null
   }
@@ -2287,7 +2287,7 @@ async function restoreTransaction(transaction: TransactionRecord): Promise<void>
 
 async function signInWithGoogle(): Promise<void> {
   if (!supabase) {
-    authError.value = '缺少 Supabase 環境變數'
+    authError.value = '系統設定還沒完成，暫時無法登入。'
     return
   }
 
@@ -2321,7 +2321,7 @@ onMounted(async () => {
   await loadExchangeRate()
 
   if (!supabase) {
-    authError.value = '缺少 Supabase 環境變數'
+    authError.value = '系統設定還沒完成，暫時無法登入。'
     authLoading.value = false
     return
   }
@@ -2349,7 +2349,7 @@ onMounted(async () => {
     if (data.session) await handleAuthenticatedSession(data.session.user.id)
     else await loadNewsSummary()
   } catch (error) {
-    authError.value = error instanceof Error ? error.message : '無法確認 Google 登入狀態'
+    authError.value = error instanceof Error ? error.message : 'Google 登入狀態目前確認不了'
   } finally {
     authLoading.value = false
   }
@@ -2369,8 +2369,8 @@ onUnmounted(() => {
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">意</div>
         <div>
-        <p class="brand-name">The Artisan Investor Journal</p>
-        <p class="brand-caption">投資日誌 · 每天留一點時間給自己</p>
+        <p class="brand-name">我的投資日誌</p>
+        <p class="brand-caption">每天留一點時間，看看自己的投資</p>
         </div>
       </div>
 
@@ -2388,12 +2388,12 @@ onUnmounted(() => {
         <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'transactions' }" to="/transactions" :aria-current="routeSection === 'transactions' ? 'page' : undefined">交易紀錄</NuxtLink>
         <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'market' }" to="/market" :aria-current="routeSection === 'market' ? 'page' : undefined">市場背景</NuxtLink>
         <NuxtLink v-if="currentUser" class="nav-link" :class="{ 'nav-link-active': routeSection === 'account' }" to="/account" :aria-current="routeSection === 'account' ? 'page' : undefined">我的帳號</NuxtLink>
-        <NuxtLink v-if="currentUser && isAdmin" class="nav-link" :class="{ 'nav-link-active': routeSection === 'admin' }" to="/admin" :aria-current="routeSection === 'admin' ? 'page' : undefined">管理者工作台</NuxtLink>
+        <NuxtLink v-if="currentUser && isAdmin" class="nav-link" :class="{ 'nav-link-active': routeSection === 'admin' }" to="/admin" :aria-current="routeSection === 'admin' ? 'page' : undefined">管理帳號與系統</NuxtLink>
       </nav>
 
       <div class="sidebar-footer">
-        <div class="updated">今天日期</div>
-        <p>{{ todayShortLabel }}<br>時間以台北為準</p>
+        <div class="updated">今天</div>
+        <p>{{ todayShortLabel }}<br>台北時間</p>
       </div>
     </aside>
 
@@ -2416,21 +2416,21 @@ onUnmounted(() => {
             :aria-pressed="isLayoutEditing"
             @click="toggleLayoutEditing"
           >
-            {{ isLayoutEditing ? '完成編排' : '編輯版面' }}
+            {{ isLayoutEditing ? '完成調整' : '調整版面' }}
           </UiButton>
         </div>
       </header>
 
-      <section class="auth-bar" aria-label="資料保存與登入狀態">
+      <section class="auth-bar" aria-label="帳號與資料狀態">
         <div>
-          <p class="auth-label">資料保存</p>
-          <strong v-if="authLoading">正在確認登入狀態…</strong>
+          <p class="auth-label">資料會存在哪裡</p>
+          <strong v-if="authLoading">正在確認你的登入狀態…</strong>
           <strong v-else-if="accountLoading">正在確認帳號狀態…</strong>
           <strong v-else-if="currentUser && accountProfile?.status === 'disabled'">帳號已停用</strong>
-          <strong v-else-if="currentUser && dataLoading">已連線 · 正在同步資料…</strong>
-          <strong v-else-if="currentUser">已連線 · {{ currentUser.email }}</strong>
-          <strong v-else>目前是預覽資料，登入後才能保存交易。</strong>
-          <span v-if="currentUser && isPreviewPortfolio && !dataLoading" class="auth-preview-note">目前仍顯示示範資料，保存第一筆交易後會建立你的雲端投資組合。</span>
+          <strong v-else-if="currentUser && dataLoading">已登入・正在把資料同步好…</strong>
+          <strong v-else-if="currentUser">已登入・{{ currentUser.email }}</strong>
+          <strong v-else>現在先看示範資料；登入後才能儲存自己的投資資料。</strong>
+          <span v-if="currentUser && isPreviewPortfolio && !dataLoading" class="auth-preview-note">目前先顯示示範資料；儲存第一筆交易後，就會建立你的雲端投資組合。</span>
           <p v-if="authError" class="auth-error" role="alert">{{ authError }}</p>
         </div>
         <UiButton
@@ -2441,13 +2441,13 @@ onUnmounted(() => {
           :disabled="authLoading || dataLoading"
           @click="currentUser ? signOut() : signInWithGoogle()"
         >
-          {{ authLoading ? '確認中…' : currentUser ? '登出' : '使用 Google 登入' }}
+          {{ authLoading ? '確認中…' : currentUser ? '登出' : '用 Google 登入' }}
         </UiButton>
       </section>
 
       <div v-if="isLayoutEditing" class="layout-editor-bar" role="status">
-        <span>拖曳模組，或聚焦後用 ↑／↓ 調整順序；版面會保存在這台裝置。</span>
-        <button type="button" @click="resetModuleOrder">恢復預設順序</button>
+        <span>拖曳區塊，或先聚焦後用 ↑／↓ 移動；順序只會儲存在這台裝置。</span>
+        <button type="button" @click="resetModuleOrder">回到預設順序</button>
       </div>
 
       <Transition name="page-turn" mode="out-in">
@@ -2489,7 +2489,7 @@ onUnmounted(() => {
               <span class="number" aria-hidden="true">01</span>
               <div>
                 <p class="label">今天的整理</p>
-                <h2 id="summary-title">AI 今日中性結論</h2>
+                <h2 id="summary-title">AI 今日整理</h2>
               </div>
             </div>
             <div class="summary-actions">
@@ -2500,29 +2500,29 @@ onUnmounted(() => {
                 :disabled="todayConclusionLoading || dataLoading"
                 @click="refreshTodayConclusion"
               >
-                {{ todayConclusionLoading ? '整理中…' : '重新整理' }}
+                {{ todayConclusionLoading ? '整理今天的資料…' : '重新整理一次' }}
               </button>
-              <UiBadge variant="warm">中性整理</UiBadge>
+              <UiBadge variant="warm">只整理資料</UiBadge>
             </div>
           </div>
-          <p v-if="todayConclusionLoading" class="summary-lead">正在整理你的今日資料…</p>
+          <p v-if="todayConclusionLoading" class="summary-lead">正在把今天的資料整理好…</p>
           <p v-else class="summary-lead">{{ todayConclusion.conclusion }}</p>
           <p v-if="dailyDataStatusError" class="summary-note summary-warning" role="status">{{ dailyDataStatusError }}</p>
           <p v-else-if="dailyDataStatus?.message" class="summary-note summary-warning" role="status">{{ dailyDataStatus.message }}</p>
           <p v-else-if="todayConclusionError || todayConclusionFreshnessMessage" class="summary-note summary-warning" role="status">{{ todayConclusionError || todayConclusionFreshnessMessage }}</p>
-          <p v-else class="summary-note">這裡只整理已更新的資料，不代表買賣建議。</p>
+          <p v-else class="summary-note">這裡只整理目前有的資料；要不要交易，由你自己決定。</p>
           <details v-if="todayConclusion.details.length > 0" class="summary-details">
-            <summary>展開整理細節</summary>
+            <summary>看完整整理</summary>
             <ul>
               <li v-for="detail in todayConclusion.details" :key="detail">{{ detail }}</li>
             </ul>
           </details>
-          <div class="summary-meta" aria-label="AI 摘要資料">
-            <div class="meta-cell"><span>生成時間</span><strong>{{ todayConclusion.generatedAt ? formatTransactionDate(todayConclusion.generatedAt) : '尚未生成' }}</strong></div>
-            <div class="meta-cell"><span>使用資料</span><strong>{{ quoteUpdatedAt ? `行情 ${formatTransactionDate(quoteUpdatedAt)}` : '目前投資組合資料' }}</strong></div>
-            <div class="meta-cell"><span>摘要狀態</span><strong :class="{ good: !todayConclusionError && !todayConclusionLoading && Boolean(todayConclusion.generatedAt) }">{{ todayConclusionLoading ? '生成中' : todayConclusionError ? '待處理' : todayConclusion.generatedAt ? '資料完整' : '等待登入' }}</strong></div>
-            <div class="meta-cell"><span>每日批次</span><strong :class="{ good: dailyDataStatus?.overallStatus === 'success' }">{{ dailyDataStatusLoading ? '讀取中' : dailyDataStatus ? `${dailyStatusLabel(dailyDataStatus.overallStatus)} · ${formatJournalDate(dailyDataStatus.statusDate)}` : '尚未執行' }}</strong></div>
-            <div class="meta-cell"><span>結論來源</span><strong>{{ todayConclusion.source === 'daily_batch' ? '每日批次' : todayConclusion.source === 'live' ? '即時整理' : '尚未生成' }}</strong></div>
+          <div class="summary-meta" aria-label="AI 整理資料">
+            <div class="meta-cell"><span>整理時間</span><strong>{{ todayConclusion.generatedAt ? formatTransactionDate(todayConclusion.generatedAt) : '尚未整理' }}</strong></div>
+            <div class="meta-cell"><span>使用資料</span><strong>{{ quoteUpdatedAt ? `行情 ${formatTransactionDate(quoteUpdatedAt)}` : '目前載入的投資組合' }}</strong></div>
+            <div class="meta-cell"><span>整理狀態</span><strong :class="{ good: !todayConclusionError && !todayConclusionLoading && Boolean(todayConclusion.generatedAt) }">{{ todayConclusionLoading ? '整理中' : todayConclusionError ? '需要再試' : todayConclusion.generatedAt ? '已整理' : '登入後可用' }}</strong></div>
+            <div class="meta-cell"><span>每日整理</span><strong :class="{ good: dailyDataStatus?.overallStatus === 'success' }">{{ dailyDataStatusLoading ? '讀取中' : dailyDataStatus ? `${dailyStatusLabel(dailyDataStatus.overallStatus)} · ${formatJournalDate(dailyDataStatus.statusDate)}` : '還沒執行' }}</strong></div>
+            <div class="meta-cell"><span>整理來源</span><strong>{{ todayConclusion.source === 'daily_batch' ? '每日整理' : todayConclusion.source === 'live' ? '即時整理' : '尚未整理' }}</strong></div>
           </div>
         </UiCard>
 
@@ -2574,8 +2574,8 @@ onUnmounted(() => {
               <div class="module-title">
                 <span class="number" aria-hidden="true">02</span>
                 <div>
-                  <p class="label">目前的紀錄</p>
-                  <h2 id="portfolio-title">投資組合目前狀態</h2>
+                  <p class="label">現在的配置</p>
+                  <h2 id="portfolio-title">現在的投資配置</h2>
                 </div>
               </div>
               <div class="portfolio-actions">
@@ -2586,11 +2586,11 @@ onUnmounted(() => {
                   :disabled="dataLoading || portfolioRefreshLoading"
                   @click="refreshPortfolioData"
                 >
-                  {{ portfolioRefreshLoading ? '更新中…' : '更新資料' }}
+                  {{ portfolioRefreshLoading ? '更新中…' : '更新行情' }}
                 </button>
-                <NuxtLink class="portfolio-button" to="/transactions">交易紀錄</NuxtLink>
+                <NuxtLink class="portfolio-button" to="/transactions">看交易紀錄</NuxtLink>
                 <label class="currency-setting" for="display-currency">
-                  <span>總額顯示</span>
+                  <span>總額用</span>
                   <select
                     id="display-currency"
                     v-model="displayCurrency"
@@ -2601,30 +2601,30 @@ onUnmounted(() => {
                     <option value="USD">美元 USD</option>
                   </select>
                 </label>
-                <span class="tag">{{ dataLoading ? '同步中…' : isPreviewPortfolio ? '示範資料' : '雲端資料' }}</span>
+                <span class="tag">{{ dataLoading ? '同步中…' : isPreviewPortfolio ? '示範畫面' : '已儲存' }}</span>
               </div>
             </div>
 
             <div class="portfolio-rate" role="status">
               <template v-if="exchangeRate && effectiveUsdToTwd">
                 <span>匯率 1 USD = {{ formatExchangeRate(effectiveUsdToTwd) }} TWD</span>
-                <span v-if="exchangeRate.rateDate">資料日 {{ exchangeRate.rateDate.replaceAll('-', '.') }}</span>
+                <span v-if="exchangeRate.rateDate">匯率日期 {{ exchangeRate.rateDate.replaceAll('-', '.') }}</span>
                 <span>來源：{{ exchangeRate.source }}</span>
               </template>
-              <span v-else>匯率尚未取得，暫時無法換算跨市場資產。</span>
+              <span v-else>匯率還沒取得，暫時無法換算台、美資產。</span>
               <span v-if="exchangeRate && exchangeRate.warning" class="portfolio-rate-warning">{{ exchangeRate.warning }}</span>
             </div>
             <p v-if="exchangeRateError" class="data-warning" role="status">{{ exchangeRateError }}</p>
-            <p v-else-if="exchangeRateStale" class="data-warning" role="status">匯率資料日期較舊，可能不是最新換算基準。</p>
+            <p v-else-if="exchangeRateStale" class="data-warning" role="status">匯率日期比較早，換算結果可能不是最新。</p>
             <p v-if="displayCurrencyError" class="form-message form-message-error" role="alert">{{ displayCurrencyError }}</p>
 
-            <p v-if="dataLoading" class="data-status" role="status">正在讀取你的雲端投資資料…</p>
+            <p v-if="dataLoading" class="data-status" role="status">正在載入你的投資資料…</p>
 
             <template v-else>
             <template v-if="portfolioSummary">
             <div class="metric-row">
               <div>
-                <p class="metric-label">投資組合總額</p>
+                <p class="metric-label">目前總額</p>
                 <p class="metric">{{ formatMoney(portfolioSummary.totalValue, portfolioSummary.displayCurrency) }}</p>
               </div>
             </div>
@@ -2633,14 +2633,14 @@ onUnmounted(() => {
               class="allocation-pie-svg"
               viewBox="0 0 220 220"
               role="img"
-              :aria-label="`投資配置圓餅圖，共 ${allocationSegments.length} 個可查看項目`"
+              :aria-label="`投資配置圖，共 ${allocationSegments.length} 個可查看項目`"
             >
               <a
                 v-for="segment in allocationSegments"
                 :key="segment.key"
                 class="allocation-pie-link"
                 :href="segment.href"
-                :aria-label="`查看${segment.label}詳細狀態`"
+                  :aria-label="`查看 ${segment.label} 的詳細狀態`"
               >
                 <path
                   class="allocation-pie-segment"
@@ -2658,7 +2658,7 @@ onUnmounted(() => {
                 <i class="allocation-dot allocation-cash-dot" aria-hidden="true"></i>
                 可用現金 {{ formatPercent(portfolioSummary.cashAllocation) }}
               </span>
-              <a class="allocation-detail-link" href="#portfolio-details">查看持股明細</a>
+            <a class="allocation-detail-link" href="#portfolio-details">看持股明細</a>
             </div>
 
             <div id="portfolio-details" class="portfolio-details">
@@ -2673,7 +2673,7 @@ onUnmounted(() => {
                     <strong>{{ holdingNames[holdingKey(holding.market, holding.symbol)] ?? holding.symbol }}</strong>
                     <span>{{ holding.symbol }} · 持有 {{ formatQuantity(holding.quantity) }} 股</span>
                     <span>現價 {{ formatMoney(holding.currentPrice, holding.currency) }} · 平均成本 {{ formatMoney(holding.averageCost, holding.currency) }}</span>
-                    <span v-if="quoteStaleKeys.has(holdingKey(holding.market, holding.symbol))" class="holding-warning">行情資料可能過舊</span>
+                    <span v-if="quoteStaleKeys.has(holdingKey(holding.market, holding.symbol))" class="holding-warning">行情日期比較早</span>
                   </div>
                   <div class="holding-value">
                     <strong>{{ formatMoney(holding.marketValue, holding.currency) }}</strong>
@@ -2682,7 +2682,7 @@ onUnmounted(() => {
                   </div>
                 </div>
               </div>
-              <p v-else class="portfolio-empty-copy">目前還沒有持股，新增第一筆買入後會顯示在這裡。</p>
+              <p v-else class="portfolio-empty-copy">還沒有持股；完成第一筆買入後，會在這裡看到。</p>
               <div id="portfolio-cash-details" class="holding cash-detail">
                 <div>
                   <strong>可用現金</strong>
@@ -2694,14 +2694,14 @@ onUnmounted(() => {
                 </div>
               </div>
             </div>
-            <p class="footnote">個別持股以原始幣別顯示；總額與配置以{{ currencyLabel(portfolioSummary.displayCurrency) }}換算。</p>
+            <p class="footnote">每檔持股用原始幣別顯示；總額和配置會換算成{{ currencyLabel(portfolioSummary.displayCurrency) }}。</p>
             </template>
-            <p v-else class="data-status" role="status">匯率尚未取得，暫時無法換算投資組合總額；取得匯率後會自動更新。</p>
+            <p v-else class="data-status" role="status">匯率還沒取得，暫時算不出投資組合總額；取得後會自動更新。</p>
             </template>
-            <p v-if="quoteLoading" class="data-status" role="status">正在更新最新價格…</p>
+            <p v-if="quoteLoading" class="data-status" role="status">正在更新行情…</p>
             <p v-else-if="quoteError" class="data-warning" role="status">{{ quoteError }}</p>
             <p v-else-if="quoteFreshnessMessage" class="data-warning" role="status">{{ quoteFreshnessMessage }}</p>
-            <p v-else-if="quoteUpdatedAt" class="footnote">行情更新於 {{ formatTransactionDate(quoteUpdatedAt) }}；來源：{{ quoteSourceLabel }}；收市後顯示最近一次可用價格。</p>
+            <p v-else-if="quoteUpdatedAt" class="footnote">行情更新於 {{ formatTransactionDate(quoteUpdatedAt) }}；來源：{{ quoteSourceLabel }}；收盤後會顯示最近一筆可用價格。</p>
           </section>
 
           <section
@@ -2726,19 +2726,19 @@ onUnmounted(() => {
               <div class="module-title">
                 <span class="number" aria-hidden="true">03</span>
                 <div>
-                  <p class="label">想去的地方</p>
+                  <p class="label">生活裡想完成的事</p>
                   <h2 id="goal-title">生活目標</h2>
                 </div>
               </div>
               <div class="portfolio-actions">
                 <button v-if="currentUser" class="portfolio-button" type="button" @click="toggleGoalForm">
-                  {{ showGoalForm ? '收起表單' : '新增目標' }}
+                  {{ showGoalForm ? '收起設定' : '新增目標' }}
                 </button>
-                <span class="tag">{{ currentUser ? goalCountLabel : '示範資料' }}</span>
+                <span class="tag">{{ currentUser ? goalCountLabel : '示範目標' }}</span>
               </div>
             </div>
 
-            <p v-if="goalLoading" class="data-status" role="status">正在讀取你的生活目標…</p>
+            <p v-if="goalLoading" class="data-status" role="status">正在載入你的生活目標…</p>
             <template v-else>
               <GoalForm
                 v-if="currentUser && showGoalForm"
@@ -2758,7 +2758,7 @@ onUnmounted(() => {
                 @delete="deleteGoal"
               />
             </template>
-            <p class="footnote">生活目標以台幣記錄；這裡只記下目前走到哪裡，不估算達成機率。</p>
+            <p class="footnote">生活目標用台幣記錄；這裡只記目前走到哪裡，不估算達成機率。</p>
           </section>
         </div>
 
@@ -2785,16 +2785,16 @@ onUnmounted(() => {
             <div class="module-title">
               <span class="number" aria-hidden="true">06</span>
               <div>
-                <p class="label">每天留一個位置</p>
+                <p class="label">每天留下一筆</p>
                 <h2 id="snapshots-title">每日資產快照</h2>
               </div>
             </div>
-            <span class="tag">最近 30 天</span>
+            <span class="tag">近 30 天</span>
           </div>
-          <p v-if="snapshotLoading" class="data-status" role="status">正在讀取資產快照…</p>
+          <p v-if="snapshotLoading" class="data-status" role="status">正在載入資產快照…</p>
           <AssetSnapshotChart v-else :snapshots="assetSnapshots" :display-currency="displayCurrency" />
           <p v-if="snapshotError" class="form-message form-message-error" role="alert">{{ snapshotError }}</p>
-          <p class="footnote">登入並完成行情更新後，每天只保存一次 TWD 基準值與當日匯率；切換顯示幣別不會重寫歷史資料。</p>
+          <p class="footnote">登入並更新行情後，每天會留下一筆 TWD 基準值和當日匯率；切換顯示幣別不會改寫歷史資料。</p>
         </section>
 
         <section
@@ -2819,13 +2819,13 @@ onUnmounted(() => {
             <div class="module-title">
               <span class="number" aria-hidden="true">07</span>
               <div>
-                <p class="label">完整紀錄</p>
+                <p class="label">把做過的事留好</p>
                 <h2 id="transactions-title">交易紀錄</h2>
               </div>
             </div>
             <div class="portfolio-actions">
               <button class="portfolio-button" type="button" @click="toggleTradeForm">
-                {{ showTradeForm ? '收起表單' : '新增交易' }}
+                {{ showTradeForm ? '收起設定' : '記一筆交易' }}
               </button>
               <span class="tag">{{ transactionCountLabel }}</span>
             </div>
@@ -2833,10 +2833,10 @@ onUnmounted(() => {
 
           <div v-if="currentUser && initialPortfolio && !editingInitialPortfolio" class="initial-portfolio-summary">
             <div>
-              <strong>起算資產已設定 · 第 {{ initialPortfolioVersion }} 版</strong>
-              <span>目前的有效交易會從這個基準重新計算。</span>
+              <strong>起始資產已設定・第 {{ initialPortfolioVersion }} 版</strong>
+              <span>目前有效的交易，都會從這個基準重新算。</span>
             </div>
-            <button class="transaction-edit-button" type="button" @click="startInitialPortfolioEdit">編輯起算資產</button>
+            <button class="transaction-edit-button" type="button" @click="startInitialPortfolioEdit">修改起始資產</button>
           </div>
           <InitialPortfolioForm
             v-if="currentUser && (!initialPortfolio || editingInitialPortfolio)"
@@ -2866,8 +2866,8 @@ onUnmounted(() => {
             @void="voidTransaction"
             @restore="restoreTransaction"
           />
-          <p v-if="currentTransactionCount === 0" class="transaction-empty-copy">{{ isPreviewPortfolio ? '目前顯示示範資料；登入後新增交易即可開始建立自己的紀錄。' : '目前還沒有交易紀錄，之後新增的買入或賣出會顯示在這裡。' }}</p>
-          <p class="footnote">{{ currentUser && !isPreviewPortfolio ? '交易資料已保存到你的雲端帳戶；編輯會保留舊版本，作廢不會刪除紀錄。' : '沒有交易也沒關係，有交易時再記錄即可。' }}</p>
+          <p v-if="currentTransactionCount === 0" class="transaction-empty-copy">{{ isPreviewPortfolio ? '現在看到的是示範資料；登入後記下一筆交易，就能開始建立自己的紀錄。' : '還沒有交易紀錄；之後新增的買進或賣出會顯示在這裡。' }}</p>
+          <p class="footnote">{{ currentUser && !isPreviewPortfolio ? '交易資料會儲存在你的雲端帳戶；編輯會留下舊版本，作廢也不會刪掉紀錄。' : '今天沒有交易也沒關係，有交易時再記就好。' }}</p>
         </section>
 
         <section
@@ -2896,10 +2896,10 @@ onUnmounted(() => {
                 <h2 id="notes-title">投資筆記</h2>
               </div>
             </div>
-            <span class="tag">{{ currentUser ? `${journalEntries.length} 篇` : '登入後保存' }}</span>
+            <span class="tag">{{ currentUser ? `${journalEntries.length} 篇` : '登入後可儲存' }}</span>
           </div>
 
-          <p class="journal-intro">今天沒有交易也沒關係，可以記下你看到的事情、當下的感受，或想留給未來自己的提醒。</p>
+          <p class="journal-intro">今天沒有交易也沒關係，可以記下看到的事、當下的感受，或想留給未來自己的提醒。</p>
 
           <form v-if="currentUser" class="journal-form" @submit.prevent="saveJournalEntry">
             <div class="journal-field">
@@ -2907,15 +2907,15 @@ onUnmounted(() => {
               <input id="journal-date" v-model="journalForm.entryDate" type="date" required>
             </div>
             <div class="journal-field journal-content-field">
-              <label for="journal-content">今天想記下什麼？</label>
-              <textarea id="journal-content" v-model="journalForm.content" rows="4" maxlength="2000" placeholder="例如：今天沒有交易，但我注意到自己看到下跌時很焦慮。" required></textarea>
+              <label for="journal-content">今天想留下什麼？</label>
+              <textarea id="journal-content" v-model="journalForm.content" rows="4" maxlength="2000" placeholder="例如：今天沒有交易，但我發現自己看到下跌時有點焦慮。" required></textarea>
             </div>
             <button class="portfolio-button journal-submit" type="submit" :disabled="journalLoading || journalSaving || dataLoading">
-              {{ journalSaving ? '保存中…' : editingJournalId ? '更新筆記' : '保存筆記' }}
+              {{ journalSaving ? '儲存中…' : editingJournalId ? '更新筆記' : '儲存筆記' }}
             </button>
             <button v-if="editingJournalId" class="journal-cancel-button" type="button" :disabled="journalSaving" @click="cancelJournalEdit">取消編輯</button>
           </form>
-          <p v-else class="transaction-empty-copy">使用 Google 登入後，就可以留下不需要交易也成立的投資筆記。</p>
+          <p v-else class="transaction-empty-copy">用 Google 登入後，就能留下投資筆記；今天沒有交易也可以寫。</p>
           <p v-if="journalError" class="form-message form-message-error" role="alert">{{ journalError }}</p>
           <p v-if="journalSuccess" class="form-message form-message-success" role="status">{{ journalSuccess }}</p>
 
@@ -2927,7 +2927,7 @@ onUnmounted(() => {
               </div>
               <p>{{ entry.content }}</p>
               <div v-if="entry.aiSummary" class="journal-ai-summary">
-                <span>AI 重點整理</span>
+                <span>AI 幫你抓一句重點</span>
                 <p>{{ entry.aiSummary }}</p>
               </div>
               <div class="journal-entry-actions">
@@ -2939,7 +2939,7 @@ onUnmounted(() => {
                     :disabled="summarizingJournalId === entry.id"
                     @click="summarizeJournalEntry(entry)"
                   >
-                    {{ summarizingJournalId === entry.id ? '整理中…' : entry.aiSummary ? '重新整理' : 'AI 整理一句話' }}
+                    {{ summarizingJournalId === entry.id ? '整理中…' : entry.aiSummary ? '重新整理這句' : '請 AI 整理一句' }}
                   </button>
                 </div>
                 <div class="journal-danger-zone">
@@ -2956,8 +2956,8 @@ onUnmounted(() => {
               </div>
             </article>
           </div>
-          <p v-else-if="currentUser && !journalLoading" class="transaction-empty-copy">還沒有投資筆記，今天可以先寫下一小段。</p>
-          <p v-if="journalLoading" class="footnote">正在讀取你的投資筆記…</p>
+          <p v-else-if="currentUser && !journalLoading" class="transaction-empty-copy">還沒有投資筆記，今天先留下一小段也可以。</p>
+          <p v-if="journalLoading" class="footnote">正在載入你的投資筆記…</p>
         </section>
 
         <div class="lower-grid">
@@ -2984,19 +2984,19 @@ onUnmounted(() => {
               <div class="module-title">
                 <span class="number" aria-hidden="true">04</span>
                 <div>
-                  <p class="label">把原因寫清楚</p>
+                  <p class="label">先寫下想看的事</p>
                   <h2 id="attention-title">需要留意</h2>
                 </div>
               </div>
               <div class="portfolio-actions">
                 <button v-if="currentUser" class="portfolio-button" type="button" @click="toggleWatchForm">
-                  {{ showWatchForm ? '收起表單' : '新增條件' }}
+                  {{ showWatchForm ? '收起設定' : '設定條件' }}
                 </button>
-                <span class="tag">{{ currentUser ? watchCountLabel : '示範資料' }}</span>
+                <span class="tag">{{ currentUser ? watchCountLabel : '示範條件' }}</span>
               </div>
             </div>
 
-            <p v-if="watchLoading" class="data-status" role="status">正在讀取你的需要留意條件…</p>
+            <p v-if="watchLoading" class="data-status" role="status">正在載入你想留意的條件…</p>
             <template v-else>
               <WatchConditionForm
                 v-if="currentUser && showWatchForm"
@@ -3017,7 +3017,7 @@ onUnmounted(() => {
                 @toggle-enabled="toggleWatchConditionEnabled"
               />
             </template>
-            <p class="footnote">這裡記錄你設定的條件；條件判定只使用每日收盤價，不替你做風險判斷。</p>
+            <p class="footnote">這裡記下你想回來看的條件；系統只用每日收盤價判定，不替你做風險判斷。</p>
           </section>
 
           <section
@@ -3042,7 +3042,7 @@ onUnmounted(() => {
               <div class="module-title">
                 <span class="number" aria-hidden="true">05</span>
                 <div>
-                  <p class="label">今天的天氣圖</p>
+                  <p class="label">看看今天的市場</p>
                   <h2 id="market-title">市場背景</h2>
                 </div>
               </div>
@@ -3056,15 +3056,15 @@ onUnmounted(() => {
               :stale-indicators="marketBackgroundStaleIndicators"
               @refresh="refreshMarketBackground"
             />
-            <p class="footnote">市場背景提供指標與日期，不合併成單一市場分數。</p>
+            <p class="footnote">市場背景提供指標和日期；這裡不把它們合成一個分數。</p>
           </section>
         </div>
       </div>
       </Transition>
 
       <footer class="footer">
-        <span>今天看完，也可以先去過你的生活。</span>
-        <span>資料日期與來源均以各區塊標示為準。</span>
+        <span>看完今天的資料，就先去過你的生活。</span>
+        <span>每個區塊都會標示資料日期和來源。</span>
       </footer>
     </main>
     <div class="route-outlet" aria-hidden="true"><NuxtPage /></div>

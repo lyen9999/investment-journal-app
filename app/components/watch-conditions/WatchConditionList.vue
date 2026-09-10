@@ -49,10 +49,10 @@ function conditionPhrase(condition: WatchCondition): string {
 function stateLabel(condition: WatchCondition): string {
   if (!condition.enabled) return '已停用'
   if (condition.evaluationState === 'attention') {
-    return condition.viewedAt ? '需要留意 · 已查看' : '需要留意 · 未查看'
+    return condition.viewedAt ? '需要留意・已看過' : '需要留意・還沒看'
   }
   if (condition.lifecycleState === 'ended') return '已結束'
-  return '一般變化'
+  return '尚未觸發'
 }
 
 function stateClass(condition: WatchCondition): string {
@@ -69,7 +69,7 @@ function currentPrice(condition: WatchCondition): number | undefined {
 function conditionDescription(condition: WatchCondition): string {
   const price = currentPrice(condition)
   const currentLabel = price === undefined
-    ? '目前可用價格尚未取得'
+    ? '目前還沒有可用價格'
     : `目前可用價格 ${formatPrice(price, condition.market)}`
   const thresholdLabel = `${conditionPhrase(condition)} ${formatPrice(condition.threshold, condition.market)}`
 
@@ -77,15 +77,15 @@ function conditionDescription(condition: WatchCondition): string {
     return `條件已解除；${currentLabel}。`
   }
   if (condition.evaluationState === 'attention') {
-    return `最近一次每日收盤價已${thresholdLabel}；${currentLabel}。`
+    return `最近一筆每日收盤價已${thresholdLabel}；${currentLabel}。`
   }
-  return `每日收盤價${thresholdLabel}時標記；${currentLabel}。`
+  return `每日收盤價${thresholdLabel}時會標記；${currentLabel}。`
 }
 
 function dataLabel(condition: WatchCondition): string {
   return condition.lastDataDate
     ? `判定資料 ${formatDate(condition.lastDataDate)}`
-    : '尚未有每日收盤判定'
+    : '還沒有每日收盤判定'
 }
 </script>
 
@@ -105,7 +105,7 @@ function dataLabel(condition: WatchCondition): string {
       <p class="watch-description">{{ conditionDescription(condition) }}</p>
       <div class="watch-meta">
         <span>{{ dataLabel(condition) }}</span>
-        <span v-if="condition.lastValue !== null">最近判定價格 {{ formatPrice(condition.lastValue, condition.market) }}</span>
+        <span v-if="condition.lastValue !== null">最近一次判定價格 {{ formatPrice(condition.lastValue, condition.market) }}</span>
         <span v-if="props.quoteUpdatedAt">行情更新於 {{ formatDateTime(props.quoteUpdatedAt) }}</span>
       </div>
       <div v-if="props.editable" class="watch-actions">
@@ -116,7 +116,7 @@ function dataLabel(condition: WatchCondition): string {
           :disabled="props.updatingId === condition.id"
           @click="emit('mark-viewed', condition)"
         >
-          標記已查看
+          標記為已查看
         </button>
         <button
           class="watch-toggle-button"
@@ -124,12 +124,12 @@ function dataLabel(condition: WatchCondition): string {
           :disabled="props.updatingId === condition.id"
           @click="emit('toggle-enabled', condition)"
         >
-          {{ props.updatingId === condition.id ? '更新中…' : condition.enabled ? '停用條件' : '重新啟用' }}
+          {{ props.updatingId === condition.id ? '更新中…' : condition.enabled ? '暫停條件' : '重新開啟' }}
         </button>
       </div>
     </article>
   </div>
-  <p v-else class="watch-empty-copy">還沒有需要留意的條件，可以先設定一個價格條件，讓每日資料有明確的參考。</p>
+  <p v-else class="watch-empty-copy">還沒有需要留意的條件；可以先記下一個價格，之後每天回來看看。</p>
 </template>
 
 <style scoped>

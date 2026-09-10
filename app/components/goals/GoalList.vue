@@ -32,7 +32,7 @@ function progressPercent(goal: Goal): number {
       <div class="goal-card-head">
         <div>
           <strong class="goal-card-name">{{ goal.name }}</strong>
-          <time class="goal-card-date" :datetime="goal.targetDate">預計 {{ formatDate(goal.targetDate) }}</time>
+          <time class="goal-card-date" :datetime="goal.targetDate">希望在 {{ formatDate(goal.targetDate) }} 前完成</time>
         </div>
         <strong class="goal-card-percent">{{ progressPercent(goal).toFixed(1) }}%</strong>
       </div>
@@ -47,9 +47,9 @@ function progressPercent(goal: Goal): number {
         <span :style="{ width: `${progressPercent(goal)}%` }"></span>
       </div>
       <div class="goal-card-values">
-        <div><span>目前累積</span><strong>{{ formatMoney(goal.currentAmount) }}</strong></div>
-        <div><span>目標金額</span><strong>{{ formatMoney(goal.targetAmount) }}</strong></div>
-        <div><span>距離目標</span><strong>{{ formatMoney(calculateGoalRemaining(goal)) }}</strong></div>
+        <div><span>目前已有</span><strong>{{ formatMoney(goal.currentAmount) }}</strong></div>
+        <div><span>希望準備</span><strong>{{ formatMoney(goal.targetAmount) }}</strong></div>
+        <div><span>還差</span><strong>{{ formatMoney(calculateGoalRemaining(goal)) }}</strong></div>
       </div>
       <div v-if="editable" class="goal-card-actions">
         <button class="goal-edit-button" type="button" @click="emit('edit', goal)">編輯</button>
@@ -67,7 +67,7 @@ function progressPercent(goal: Goal): number {
       </div>
     </article>
   </div>
-  <p v-else class="goal-empty-copy">還沒有生活目標，可以先記下一個想慢慢靠近的方向。</p>
+  <p v-else class="goal-empty-copy">還沒有生活目標，可以先記下一件想慢慢靠近的事。</p>
 </template>
 
 <style scoped>

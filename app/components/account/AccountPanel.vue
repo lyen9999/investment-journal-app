@@ -25,7 +25,7 @@ async function load(): Promise<void> {
   try {
     account.value = await api.getAccount()
   } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : '無法讀取帳號資料'
+    error.value = reason instanceof Error ? reason.message : '帳號資料目前讀不到'
   } finally {
     loading.value = false
   }
@@ -33,10 +33,10 @@ async function load(): Promise<void> {
 
 async function deleteAccount(): Promise<void> {
   if (confirmation.value !== 'DELETE') {
-    error.value = '請先輸入 DELETE'
+    error.value = '請先輸入 DELETE，確認你真的要刪除帳號。'
     return
   }
-  if (!window.confirm('帳號與所有個人投資資料都會永久刪除，且無法復原。確定要繼續嗎？')) return
+  if (!window.confirm('帳號和所有個人投資資料都會永久刪除，之後不能復原。要繼續嗎？')) return
 
   deleting.value = true
   error.value = ''
@@ -44,7 +44,7 @@ async function deleteAccount(): Promise<void> {
     await api.deleteAccount()
     emit('deleted')
   } catch (reason) {
-    error.value = reason instanceof Error ? reason.message : '帳號刪除失敗'
+    error.value = reason instanceof Error ? reason.message : '帳號目前刪除不了'
   } finally {
     deleting.value = false
   }
@@ -57,13 +57,13 @@ onMounted(() => void load())
   <section class="account-panel" aria-labelledby="account-title">
     <div class="account-panel-head">
       <div>
-        <p class="account-kicker">我的帳號</p>
-        <h2 id="account-title">這個帳號目前的狀態</h2>
+        <p class="account-kicker">帳號設定</p>
+        <h2 id="account-title">目前的帳號狀態</h2>
       </div>
       <span v-if="account" class="account-status" :class="`account-status-${account.status}`">{{ statusLabel(account.status) }}</span>
     </div>
 
-    <p v-if="loading" class="account-message" role="status">正在讀取帳號資料…</p>
+    <p v-if="loading" class="account-message" role="status">正在載入帳號資料…</p>
     <p v-else-if="error" class="account-message account-message-error" role="alert">{{ error }}</p>
     <template v-else-if="account">
       <div class="account-identity">
@@ -75,7 +75,7 @@ onMounted(() => void load())
       </div>
       <dl class="account-details">
         <div><dt>角色</dt><dd>{{ roleLabel(account.role) }}</dd></div>
-        <div><dt>建立時間</dt><dd>{{ account.createdAt ? new Date(account.createdAt).toLocaleString('zh-TW') : '—' }}</dd></div>
+        <div><dt>建立於</dt><dd>{{ account.createdAt ? new Date(account.createdAt).toLocaleString('zh-TW') : '—' }}</dd></div>
         <div><dt>最近登入</dt><dd>{{ account.lastSignInAt ? new Date(account.lastSignInAt).toLocaleString('zh-TW') : '—' }}</dd></div>
         <div v-if="account.disabledReason"><dt>停用原因</dt><dd>{{ account.disabledReason }}</dd></div>
       </dl>
@@ -84,7 +84,7 @@ onMounted(() => void load())
         <div>
           <span>Danger Zone</span>
           <strong>永久刪除我的帳號</strong>
-          <p>會一併刪除投資組合、交易、筆記、目標、條件、快照與 AI 結論。</p>
+          <p>投資組合、交易、筆記、目標、條件、快照和 AI 結論都會一起刪除。</p>
         </div>
         <div class="account-delete-controls">
           <label for="account-delete-confirmation">輸入 DELETE</label>

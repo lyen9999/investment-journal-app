@@ -264,6 +264,9 @@ I worked on an AI-assisted development iteration for a Nuxt investment journal.
 
 ## 2026-09-07
 ### 原始紀錄（自動整理）
+- 補充（當日後續）：同日提交 ff3adae 的 journal AI 一句話摘要、9a1625e 的行情資料 freshness、07b6c68 的 CI quality gate 與 41f7fa6 的 Supabase grants 收緊；目前 HEAD 已同步 origin/main，工作樹乾淨。其他提交原因未記錄。
+- 補充結果／證據：npm run check:portfolio、npm run check:account、npm run check:journal、npm run build 與 git diff --check 均通過；build 有約 521 KB client chunk 警告。Supabase SQL、Gemini、外部行情、GitHub CI 實際執行與瀏覽器流程仍待 live 驗證。
+- 補充下一步：執行最新 Supabase SQL，確認 journal 摘要保存／限流、登入權限與市場資料 freshness，再驗證 GitHub Actions 的 audit／環境檔 gate。
 - 完成：補上市場背景 Nasdaq 100 與市場廣度 Breadth；Nasdaq 100 取 Yahoo Finance `^NDX`，Breadth 取臺灣證交所 `twtazu_od` 整體市場的上漲／下跌／平盤家數，快照保存淨廣度與三項家數。
 - 原因：原始規格要求五項市場背景指標，目前既有資料層只有台灣加權、S&P 500 與 VIX。
 - 結果／證據：新增市場快照欄位、完整性判定、前端指標列與 parser／merge 檢查；Supabase SQL 尚待在正確專案執行，外部來源與瀏覽器畫面仍待 live 驗證。
@@ -273,3 +276,51 @@ I worked on an AI-assisted development iteration for a Nuxt investment journal.
 - 補齊 Nasdaq 100 與市場廣度，Breadth 明確顯示上漲、下跌、平盤家數及淨值。
 - 沿用既有 server-side provider、每日快照、來源／日期與不可用狀態，不新增套件。
 - SQL、外部 provider 與瀏覽器 live 驗證尚未完成。
+- 當日後續提交 journal AI 摘要、行情 freshness、CI gate 與 Supabase grants 修正，最新 HEAD 已同步且工作樹乾淨。
+- 最新 check:portfolio、check:account、check:journal、production build 與 diff 檢查通過；build 有約 521 KB chunk 警告，live 整合仍待驗證。
+
+## 月度總結｜2026-08
+- 里程碑：可追溯活動集中在 8/18–8/31。從 029fadb 的 Nuxt 專案骨架開始，8/25 由 4b0484e 提交個人投資日誌第一版；8/27 以 f3ae7dc、a32ed12、5bc7756、84cd550 擴充 Phase 2、交易、每日快照與留意條件；8/31 由 8a6b042 整理多來源行情、來源標示與快照明細。
+- 能力與證據：可確認的是使用者持續要求隱私邊界、可追溯證據、未驗證標記與不誇大回報；repo 也留下 commit、npm run check:portfolio 與 production build 證據。8 月對話沒有足夠的功能提示、使用者修改、code review 或取捨紀錄，因此不把程式成果直接歸因成使用者的 coding 能力。
+- 趨勢與限制：功能從投資組合／交易，延伸到 server-side 外部資料、AI／新聞摘要、生活目標、留意條件與資產快照；驗證則主要停留在 parser／計算檢查與 build。Supabase schema／RLS、Google Auth、外部 provider、AI 金鑰、瀏覽器流程與多機行為仍缺 live 證據。
+- 月度結論：本月已形成可展示的功能演進與證據鏈，但仍是「可編譯、部分規則已檢查」而非「已完成 production 驗證」；下一階段應優先補實際環境、錯誤路徑與使用者 review 紀錄。
+
+### Mermaid｜開發里程碑時間線
+
+~~~mermaid
+timeline
+    title 2026-08 開發里程碑
+    2026-08-18 : 029fadb — 建立 Nuxt 專案骨架
+    2026-08-25 : 4b0484e — 個人投資日誌第一版
+    2026-08-27 : f3ae7dc / a32ed12 / 5bc7756 / 84cd550 — Phase 2、快照、留意條件
+    2026-08-31 : 8a6b042 — 多來源行情與快照明細
+~~~
+
+### Mermaid｜能力與證據矩陣
+
+~~~mermaid
+flowchart LR
+    subgraph C["能力面向"]
+        C1["需求／交付規格"]
+        C2["AI 協作與提示設計"]
+        C3["程式審查／取捨"]
+        C4["測試／結果驗證"]
+    end
+    subgraph E["2026-08 可追溯證據"]
+        E1["使用者定義隱私、證據、未驗證與不誇大規則"]
+        E2["沒有功能 prompt 或使用者修改紀錄"]
+        E3["沒有足夠 review 決策紀錄"]
+        E4["check:portfolio、build；live integrations pending"]
+    end
+    C1 --> E1
+    C2 -.-> E2
+    C3 -.-> E3
+    C4 --> E4
+~~~
+
+### Mermaid｜成果／驗證趨勢
+
+~~~mermaid
+flowchart LR
+    P1["8/18–8/21<br/>成果：投組、行情、日誌、AI／新聞<br/>驗證：check／build；live 待驗證"] --> P2["8/25<br/>成果：第一版提交、目標與留意條件<br/>驗證：check／build；Supabase／UI 待驗證"] --> P3["8/27<br/>成果：交易、快照、留意條件評估<br/>驗證：assertions／build；外部與瀏覽器待驗證"] --> P4["8/31<br/>成果：多來源行情、來源標示、限流<br/>驗證：check／build；provider／Supabase／browser 待驗證"]
+~~~

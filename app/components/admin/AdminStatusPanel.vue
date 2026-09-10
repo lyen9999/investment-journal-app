@@ -26,13 +26,13 @@ function formatTime(value: string | null): string {
   <section class="admin-status" aria-labelledby="admin-status-title">
     <div class="admin-section-head">
       <div>
-        <p class="admin-kicker">今天的運作狀態</p>
+        <p class="admin-kicker">今天系統運作得怎麼樣</p>
         <h3 id="admin-status-title">系統狀態</h3>
       </div>
-      <button type="button" :disabled="loading" @click="emit('refresh')">{{ loading ? '更新中…' : '重新檢查' }}</button>
+      <button type="button" :disabled="loading" @click="emit('refresh')">{{ loading ? '檢查中…' : '再檢查一次' }}</button>
     </div>
 
-    <p v-if="loading && !status" class="admin-muted" role="status">正在檢查系統狀態…</p>
+    <p v-if="loading && !status" class="admin-muted" role="status">正在看看系統狀態…</p>
     <div v-else class="admin-check-grid">
       <article v-for="item in checks" :key="item.label" class="admin-check" :class="`admin-check-${item.status}`">
         <div><strong>{{ item.label }}</strong><span>{{ statusLabel(item.status) }}</span></div>
@@ -41,12 +41,12 @@ function formatTime(value: string | null): string {
     </div>
 
     <div v-if="status?.latestJobRun" class="admin-job-run">
-      <strong>最近一次每日批次</strong>
-      <span>{{ status.latestJobRun.runDate }} · {{ status.latestJobRun.status }} · 完成於 {{ formatTime(status.latestJobRun.finishedAt) }}</span>
-      <span>處理 {{ status.latestJobRun.processedCount }} · 成功 {{ status.latestJobRun.successCount }} · 部分 {{ status.latestJobRun.partialCount }} · 失敗 {{ status.latestJobRun.failedCount }}</span>
+      <strong>最近一次每日整理</strong>
+      <span>{{ status.latestJobRun.runDate }} · {{ status.latestJobRun.status }} · 完成時間 {{ formatTime(status.latestJobRun.finishedAt) }}</span>
+      <span>共 {{ status.latestJobRun.processedCount }} · 成功 {{ status.latestJobRun.successCount }} · 完成一部分 {{ status.latestJobRun.partialCount }} · 失敗 {{ status.latestJobRun.failedCount }}</span>
       <p v-if="status.latestJobRun.errorMessage">{{ status.latestJobRun.errorMessage }}</p>
     </div>
-    <p v-else-if="status" class="admin-muted">目前還沒有每日批次執行紀錄。</p>
+    <p v-else-if="status" class="admin-muted">目前還沒有每日整理的執行紀錄。</p>
   </section>
 </template>
 

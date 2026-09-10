@@ -71,7 +71,7 @@ function formatDate(value: string): string {
 
 function statusLabel(transaction: TransactionRecord): string {
   if (transaction.status === 'voided') return '已作廢'
-  if (transaction.status === 'superseded') return '已被新版取代'
+  if (transaction.status === 'superseded') return '已由新版取代'
   return '有效'
 }
 </script>
@@ -83,7 +83,7 @@ function statusLabel(transaction: TransactionRecord): string {
       <button type="button" :class="{ 'transaction-filter-active': statusFilter === 'active' }" :aria-pressed="statusFilter === 'active'" @click="statusFilter = 'active'">有效 {{ activeCount }}</button>
       <button type="button" :class="{ 'transaction-filter-active': statusFilter === 'voided' }" :aria-pressed="statusFilter === 'voided'" @click="statusFilter = 'voided'">已作廢 {{ voidedCount }}</button>
     </div>
-    <p v-if="visibleTransactions.length === 0" class="transaction-empty-copy">目前沒有符合這個狀態的交易。</p>
+    <p v-if="visibleTransactions.length === 0" class="transaction-empty-copy">這個篩選目前沒有交易。</p>
     <article
       v-for="transaction in visibleTransactions"
       :key="transaction.id"
@@ -111,7 +111,7 @@ function statusLabel(transaction: TransactionRecord): string {
         </button>
       </div>
       <details v-if="transactionHistory(transaction).length > 0" class="transaction-history">
-        <summary>查看變更紀錄（{{ transactionHistory(transaction).length }}）</summary>
+        <summary>看看這筆交易的變更紀錄（{{ transactionHistory(transaction).length }}）</summary>
         <div class="transaction-history-list">
           <div v-for="version in transactionHistory(transaction)" :key="version.id" class="transaction-history-item">
             <span>第 {{ version.version ?? 1 }} 版 · {{ statusLabel(version) }}</span>

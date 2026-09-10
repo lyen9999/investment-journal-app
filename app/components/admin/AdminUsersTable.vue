@@ -36,7 +36,7 @@ function startDisable(userId: string): void {
 function submitDisable(userId: string): void {
   const reason = disableReason.value.trim()
   if (!reason) {
-    localError.value = '停用帳號前請填寫原因'
+    localError.value = '停用帳號前，請先寫下原因。'
     return
   }
   emit('change', { userId, mutation: { action: 'disable', reason } })
@@ -54,7 +54,7 @@ function changeRole(user: AccountSummary, event: Event): void {
   const role = select.value
   if (role !== 'user' && role !== 'admin') return
   if (role === user.role) return
-  if (!window.confirm(`確定要把 ${user.email} 的角色改成「${roleLabel(role)}」嗎？`)) {
+  if (!window.confirm(`要把 ${user.email} 的角色改成「${roleLabel(role)}」嗎？`)) {
     select.value = user.role
     return
   }
@@ -70,10 +70,10 @@ function startDelete(userId: string): void {
 
 function submitDelete(userId: string): void {
   if (deleteConfirmation.value !== 'DELETE') {
-    localError.value = '永久刪除前請輸入 DELETE'
+    localError.value = '永久刪除前，請輸入 DELETE。'
     return
   }
-  if (!window.confirm('這個帳號與所有個人投資資料都會永久刪除，且無法復原。確定要繼續嗎？')) return
+  if (!window.confirm('這個帳號和所有個人投資資料都會永久刪除，之後不能復原。要繼續嗎？')) return
   emit('remove', userId)
   deleteTarget.value = null
   deleteConfirmation.value = ''
@@ -89,7 +89,7 @@ function formatTime(value: string | null): string {
     <div class="admin-section-head">
       <div>
         <p class="admin-kicker">帳號與角色</p>
-        <h3 id="admin-users-title">帳號清單</h3>
+        <h3 id="admin-users-title">使用者帳號</h3>
       </div>
       <span class="admin-count">{{ users.length }} 個帳號</span>
     </div>
@@ -97,7 +97,7 @@ function formatTime(value: string | null): string {
     <p v-if="localError" class="admin-inline-error" role="alert">{{ localError }}</p>
     <div class="admin-table-wrap">
       <table class="admin-table">
-        <caption class="sr-only">帳號、狀態與管理操作</caption>
+        <caption class="sr-only">使用者帳號、狀態與管理操作</caption>
         <thead>
           <tr><th scope="col">帳號</th><th scope="col">狀態</th><th scope="col">角色</th><th scope="col">最近登入</th><th scope="col">操作</th></tr>
         </thead>
@@ -131,13 +131,13 @@ function formatTime(value: string | null): string {
                   <button v-else type="button" :disabled="busyUserId === user.id" @click="enable(user.id)">重新啟用</button>
                   <button class="admin-delete-trigger" type="button" :disabled="busyUserId === user.id" @click="startDelete(user.id)">刪除</button>
                 </template>
-                <span v-else class="admin-self-note">目前帳號</span>
+                <span v-else class="admin-self-note">這是你的帳號</span>
               </td>
             </tr>
             <tr v-if="disableTarget === user.id" class="admin-action-row">
               <td colspan="5">
                 <form class="admin-inline-form" @submit.prevent="submitDisable(user.id)">
-                  <label :for="`disable-reason-${user.id}`">停用原因</label>
+                  <label :for="`disable-reason-${user.id}`">為什麼要停用？</label>
                   <input :id="`disable-reason-${user.id}`" v-model="disableReason" type="text" maxlength="500" required>
                   <button type="submit" :disabled="busyUserId === user.id">確認停用</button>
                   <button type="button" @click="disableTarget = null">取消</button>

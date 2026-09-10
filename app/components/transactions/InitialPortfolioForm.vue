@@ -75,22 +75,22 @@ watch(
 
 <template>
   <form class="initial-portfolio-form" @submit.prevent="submit">
-    <p>{{ props.editing ? '修正最早一筆交易前的資產；保存後，系統會用新的起算資產重新計算有效交易。' : '填寫最早一筆交易前的資產，之後所有交易都會從這裡重新計算。' }}</p>
+    <p>{{ props.editing ? '要修正最早一筆交易前的資產嗎？儲存後，系統會用新的起始資產重新算有效交易。' : '填寫最早一筆交易前的資產，之後的交易都會從這裡開始算。' }}</p>
     <div class="initial-cash-fields">
-      <div class="trade-field"><label for="initial-twd">起始台幣現金</label><input id="initial-twd" v-model="form.twd" type="number" min="0" step="0.01" placeholder="例如 500000"></div>
-      <div class="trade-field"><label for="initial-usd">起始美元現金</label><input id="initial-usd" v-model="form.usd" type="number" min="0" step="0.01" placeholder="例如 1000"></div>
+      <div class="trade-field"><label for="initial-twd">一開始有多少台幣現金？</label><input id="initial-twd" v-model="form.twd" type="number" min="0" step="0.01" placeholder="例如 500000"></div>
+      <div class="trade-field"><label for="initial-usd">一開始有多少美元現金？</label><input id="initial-usd" v-model="form.usd" type="number" min="0" step="0.01" placeholder="例如 1000"></div>
     </div>
-    <div class="initial-holdings-head"><strong>起始持股（選填）</strong><button class="transaction-edit-button" type="button" @click="addHolding">新增持股</button></div>
+    <div class="initial-holdings-head"><strong>一開始就有的持股（可不填）</strong><button class="transaction-edit-button" type="button" @click="addHolding">加一檔持股</button></div>
     <div v-for="(holding, index) in form.holdings" :key="holding.id" class="initial-holding-row">
       <select v-model="holding.market" :aria-label="`第 ${index + 1} 筆起始持股市場`"><option value="TW">台股</option><option value="US">美股</option></select>
-      <input v-model="holding.symbol" type="text" placeholder="代號" required>
+      <input v-model="holding.symbol" type="text" placeholder="股票代號" required>
       <input v-model="holding.quantity" type="number" min="0.0001" step="0.0001" placeholder="股數" required>
       <input v-model="holding.averageCost" type="number" min="0.01" step="0.01" placeholder="平均成本" required>
-      <button class="transaction-delete-button" type="button" @click="removeHolding(index)">移除</button>
+      <button class="transaction-delete-button" type="button" @click="removeHolding(index)">移除這檔</button>
     </div>
     <p v-if="error" class="form-message form-message-error" role="alert">{{ error }}</p>
     <div class="trade-form-actions">
-      <button class="portfolio-button trade-submit" type="submit" :disabled="saving">{{ saving ? '保存中…' : props.editing ? '保存起算資產' : '確認起始資產' }}</button>
+      <button class="portfolio-button trade-submit" type="submit" :disabled="saving">{{ saving ? '儲存中…' : props.editing ? '儲存起始資產' : '確認起始資產' }}</button>
       <button v-if="props.editing" class="journal-cancel-button" type="button" :disabled="saving" @click="emit('cancel')">取消</button>
     </div>
   </form>

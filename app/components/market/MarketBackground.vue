@@ -22,11 +22,11 @@ const indicatorDefinitions: Array<{
   label: string
   description: string
 }> = [
-  { key: 'taiwan', label: '台灣加權指數', description: '台股大盤每日收盤位置。' },
-  { key: 'sp500', label: 'S&P 500', description: '美國大型股市場每日收盤位置。' },
-  { key: 'vix', label: 'VIX', description: '市場波動指標，不是買賣訊號。' },
-  { key: 'nasdaq100', label: 'Nasdaq 100', description: '美國大型科技與成長股市場每日收盤位置。' },
-  { key: 'breadth', label: '市場廣度 Breadth', description: '台股當日上漲、下跌與平盤家數。' },
+  { key: 'taiwan', label: '台灣加權指數', description: '台股大盤每天收盤的位置。' },
+  { key: 'sp500', label: 'S&P 500', description: '美國大型股市場每天收盤的位置。' },
+  { key: 'vix', label: 'VIX', description: '觀察市場波動大小，不是買賣訊號。' },
+  { key: 'nasdaq100', label: 'Nasdaq 100', description: '美國大型科技與成長股每天收盤的位置。' },
+  { key: 'breadth', label: '市場廣度 Breadth', description: '看今天台股上漲、下跌和平盤的家數。' },
 ]
 
 const indicators = computed<MarketIndicator[]>(() => indicatorDefinitions.map((definition) => {
@@ -79,21 +79,21 @@ function formatDate(value: string | null): string {
 <template>
   <div class="market-background" :aria-busy="props.loading">
     <div class="market-toolbar">
-      <p>每日收盤資料 · 台北日 {{ props.data?.snapshotDate ? formatDate(props.data.snapshotDate) : '尚未取得' }}</p>
+      <p>每日收盤資料・台北日期 {{ props.data?.snapshotDate ? formatDate(props.data.snapshotDate) : '尚未取得' }}</p>
       <button class="market-refresh" type="button" :disabled="props.loading" @click="emit('refresh')">
-        {{ props.loading ? '更新中…' : '更新資料' }}
+        {{ props.loading ? '更新中…' : '更新市場資料' }}
       </button>
     </div>
 
     <p v-if="props.error" class="market-message market-message-error" role="alert">{{ props.error }}</p>
     <p v-else-if="props.staleIndicators.length > 0" class="market-message market-message-stale" role="status">
-      部分市場資料日期較舊，先保留給你參考；不代表最新收盤資料。
+      有些市場資料日期比較早，先給你參考；不代表最新收盤資料。
     </p>
     <p v-if="props.data?.warning" class="market-message" role="status">{{ props.data.warning }}</p>
     <p v-if="props.data?.storageWarning" class="market-message" role="status">{{ props.data.storageWarning }}</p>
 
-    <p v-if="props.loading && !props.data" class="market-empty" role="status">正在讀取市場背景資料…</p>
-    <p v-else-if="!props.data" class="market-empty" role="status">目前還沒有市場背景資料，請按「更新資料」再試一次。</p>
+    <p v-if="props.loading && !props.data" class="market-empty" role="status">正在載入市場資料…</p>
+    <p v-else-if="!props.data" class="market-empty" role="status">目前還沒有市場資料，請按「更新市場資料」再試一次。</p>
 
     <div v-else class="market-list">
       <article v-for="indicator in indicators" :key="indicator.key" class="market-row">
@@ -101,9 +101,9 @@ function formatDate(value: string | null): string {
           <strong>{{ indicator.label }}</strong>
           <span v-if="indicator.status !== 'unavailable'">
             資料日期 {{ formatDate(indicator.dataDate) }} · {{ indicator.source }}
-            <em v-if="indicator.status === 'stale' || props.staleIndicators.includes(indicator.key)" class="market-stale">· 可能過舊</em>
+            <em v-if="indicator.status === 'stale' || props.staleIndicators.includes(indicator.key)" class="market-stale">· 日期比較早</em>
           </span>
-          <span v-else>尚未取得可用的每日收盤資料</span>
+          <span v-else>目前沒有可用的每日收盤資料</span>
           <small>{{ indicator.description }}</small>
         </div>
         <div class="market-value">
@@ -120,20 +120,20 @@ function formatDate(value: string | null): string {
           <span v-if="indicator.status !== 'unavailable' && indicator.key === 'breadth' && indicator.change !== null">
             淨值較前一交易日 {{ formatSignedCount(indicator.change) }}
           </span>
-          <span v-else-if="indicator.status !== 'unavailable' && indicator.key === 'breadth'">目前沒有前一交易日可比較</span>
+          <span v-else-if="indicator.status !== 'unavailable' && indicator.key === 'breadth'">還沒有上一個交易日可以比較</span>
           <span v-else-if="indicator.status !== 'unavailable' && indicator.key !== 'vix' && indicator.key !== 'breadth' && indicator.change !== null">
             漲跌 {{ formatSignedNumber(indicator.change) }} · {{ formatSignedPercent(indicator.changePercent) }}
           </span>
           <span v-else-if="indicator.status !== 'unavailable' && indicator.key === 'vix' && indicator.change !== null">
             變化 {{ formatSignedNumber(indicator.change) }}
           </span>
-          <span v-else-if="indicator.status !== 'unavailable'">目前沒有前一交易日可比較</span>
+          <span v-else-if="indicator.status !== 'unavailable'">還沒有上一個交易日可以比較</span>
           <span v-else>—</span>
         </div>
       </article>
     </div>
 
-    <p class="market-note">VIX 只用來觀察市場波動程度；這裡不把指標合併成分數，也不替你做買賣判斷。</p>
+    <p class="market-note">VIX 只用來看看市場有多波動；這裡不把指標合成分數，也不替你做買賣判斷。</p>
   </div>
 </template>
 

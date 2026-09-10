@@ -57,32 +57,32 @@ function submit(): void {
       </select>
     </div>
     <div class="watch-form-field watch-form-symbol">
-      <label for="watch-symbol">股票／ETF 代號</label>
+      <label for="watch-symbol">哪一檔股票／ETF？</label>
       <input id="watch-symbol" v-model="form.symbol" type="text" maxlength="20" placeholder="例如 2330 或 VOO" autocomplete="off" required>
     </div>
     <div class="watch-form-field">
-      <label for="watch-target">對象</label>
+      <label for="watch-target">這是持有還是觀察？</label>
       <select id="watch-target" v-model="form.targetType">
         <option value="holding">持有中</option>
         <option value="watching">觀察中</option>
       </select>
     </div>
     <div class="watch-form-field">
-      <label for="watch-condition">價格條件</label>
+      <label for="watch-condition">想在什麼情況回來看？</label>
       <select id="watch-condition" v-model="form.conditionType">
-        <option value="price_below">低於設定價格</option>
-        <option value="price_above">高於設定價格</option>
+        <option value="price_below">低於這個價格</option>
+        <option value="price_above">高於這個價格</option>
       </select>
     </div>
     <div class="watch-form-field">
-      <label for="watch-threshold">設定價格（{{ currencyLabel }}）</label>
+      <label for="watch-threshold">參考價格（{{ currencyLabel }}）</label>
       <input id="watch-threshold" v-model="form.threshold" type="number" min="0.0001" step="0.0001" placeholder="例如 1000" required>
     </div>
-    <p class="watch-form-help">條件只會用每日收盤價判定，不會因為設定條件就產生買賣建議。</p>
+    <p class="watch-form-help">系統只用每日收盤價判定，不會因為你設定條件就替你做買賣決定。</p>
     <p v-if="props.error" class="watch-form-message" role="alert">{{ props.error }}</p>
     <div class="watch-form-actions">
       <button class="watch-form-submit" type="submit" :disabled="props.saving">
-        {{ props.saving ? '保存中…' : '保存條件' }}
+        {{ props.saving ? '儲存中…' : '記下這個條件' }}
       </button>
       <button class="watch-form-cancel" type="button" :disabled="props.saving" @click="emit('cancel')">取消</button>
     </div>

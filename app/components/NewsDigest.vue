@@ -51,27 +51,27 @@ function formatDate(value: string): string {
       <div class="module-title">
         <span class="number" aria-hidden="true">08</span>
         <div>
-          <p class="label">今天的消息</p>
-          <h2 id="news-title">新聞 AI 整理摘要</h2>
+          <p class="label">今天的新聞</p>
+          <h2 id="news-title">AI 幫你整理新聞</h2>
         </div>
       </div>
       <div class="news-actions">
         <button class="portfolio-button news-refresh-button" type="button" :disabled="props.loading" @click="emit('refresh')">
           {{ props.loading ? '更新中…' : '更新新聞' }}
         </button>
-        <span class="tag">{{ loading ? '整理中…' : `${articles.length} 則來源` }}</span>
+        <span class="tag">{{ loading ? '整理中…' : `${articles.length} 則新聞` }}</span>
       </div>
     </div>
 
-    <p v-if="loading" class="summary-lead">正在整理今天和你有關的新聞…</p>
-    <p v-else-if="error" class="summary-lead news-placeholder">今天的新聞摘要還沒準備好。</p>
+    <p v-if="loading" class="summary-lead">正在整理和你有關的新聞…</p>
+    <p v-else-if="error" class="summary-lead news-placeholder">今天的新聞摘要還沒準備好，晚點再試。</p>
     <p v-else class="summary-lead">{{ summary.conclusion }}</p>
     <p v-if="error" class="summary-note summary-warning" role="status">{{ error }}</p>
     <p v-else-if="stale" class="summary-note summary-warning" role="status">{{ staleMessage }}</p>
     <p v-else class="summary-note">{{ summary.disclaimer }}</p>
 
     <details v-if="summary.highlights.length > 0" class="summary-details">
-      <summary>展開新聞重點</summary>
+      <summary>看看新聞重點</summary>
       <ul>
         <li v-for="highlight in summary.highlights" :key="highlight">{{ highlight }}</li>
       </ul>
@@ -88,14 +88,14 @@ function formatDate(value: string): string {
       >
         <div>
           <strong>{{ article.translatedTitle || article.title }}</strong>
-          <span>{{ article.source || '來源未標示' }} · {{ formatDate(article.publishedAt) }}</span>
+          <span>{{ article.source || '來源未提供' }} · {{ formatDate(article.publishedAt) }}</span>
         </div>
         <span class="news-arrow" aria-hidden="true">↗</span>
       </a>
     </div>
-    <p v-else-if="!loading" class="transaction-empty-copy">目前找不到和持股關聯的新聞。</p>
+    <p v-else-if="!loading" class="transaction-empty-copy">目前找不到和持股有關的新聞。</p>
 
-    <p v-if="fetchedAt" class="footnote">新聞來源更新於 {{ formatDate(fetchedAt) }}；點擊標題可閱讀原文。</p>
+    <p v-if="fetchedAt" class="footnote">新聞資料更新於 {{ formatDate(fetchedAt) }}；點標題可以閱讀原文。</p>
   </section>
 </template>
 

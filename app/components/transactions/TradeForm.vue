@@ -70,7 +70,7 @@ watch(() => props.transaction, resetForm, { immediate: true })
 <template>
   <form class="trade-form" @submit.prevent="submit">
     <div class="trade-field">
-      <label for="trade-side">交易類型</label>
+      <label for="trade-side">買進還是賣出？</label>
       <select id="trade-side" v-model="form.side">
         <option value="buy">買入</option>
         <option value="sell">賣出</option>
@@ -84,7 +84,7 @@ watch(() => props.transaction, resetForm, { immediate: true })
       </select>
     </div>
     <div class="trade-field">
-      <label for="trade-symbol">股票／ETF 代號</label>
+      <label for="trade-symbol">哪一檔股票／ETF？</label>
       <input id="trade-symbol" v-model="form.symbol" type="text" placeholder="例如 2330 或 VOO" autocomplete="off" required>
     </div>
     <div class="trade-field">
@@ -92,19 +92,19 @@ watch(() => props.transaction, resetForm, { immediate: true })
       <input id="trade-quantity" v-model="form.quantity" type="number" min="0.0001" step="0.0001" required>
     </div>
     <div class="trade-field">
-      <label for="trade-price">成交價格（{{ currency }}）</label>
+      <label for="trade-price">成交價（{{ currency }}）</label>
       <input id="trade-price" v-model="form.price" type="number" min="0.01" step="0.01" required>
     </div>
     <div class="trade-field">
-      <label for="trade-occurred-at">交易日期</label>
+      <label for="trade-occurred-at">什麼時候交易？</label>
       <input id="trade-occurred-at" v-model="form.occurredAt" type="datetime-local" required>
     </div>
     <p v-if="props.error" class="form-message form-message-error" role="alert">{{ props.error }}</p>
     <div class="trade-form-actions">
       <button class="portfolio-button trade-submit" type="submit" :disabled="props.saving">
-        {{ props.saving ? '保存中…' : props.transaction ? '更新交易' : '保存交易' }}
+        {{ props.saving ? '儲存中…' : props.transaction ? '更新這筆交易' : '記下這筆交易' }}
       </button>
-      <button v-if="props.transaction" class="journal-cancel-button" type="button" :disabled="props.saving" @click="emit('cancel')">取消編輯</button>
+      <button v-if="props.transaction" class="journal-cancel-button" type="button" :disabled="props.saving" @click="emit('cancel')">取消修改</button>
     </div>
   </form>
 </template>
