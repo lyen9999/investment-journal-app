@@ -190,6 +190,79 @@ create policy "Users can delete their own layouts"
   on public.user_layouts for delete to authenticated
   using ((select auth.uid()) = user_id and public.is_active_account());
 
+create table if not exists public.user_quote_preferences (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  tw_source_order jsonb not null default '["fugle", "finmind", "yahoo", "twse"]'::jsonb,
+  us_source_order jsonb not null default '["yahoo", "alphaVantage", "fred"]'::jsonb,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  check (
+    jsonb_typeof(tw_source_order) = 'array'
+    and jsonb_array_length(tw_source_order) = 4
+    and tw_source_order @> '["fugle", "finmind", "yahoo", "twse"]'::jsonb
+  ),
+  check (
+    jsonb_typeof(us_source_order) = 'array'
+    and jsonb_array_length(us_source_order) = 3
+    and us_source_order @> '["yahoo", "alphaVantage", "fred"]'::jsonb
+  )
+);
+
+alter table public.user_quote_preferences enable row level security;
+
+revoke all on table public.user_quote_preferences from anon, authenticated;
+grant select, insert, update on table public.user_quote_preferences to authenticated;
+grant all on table public.user_quote_preferences to service_role;
+
+drop policy if exists "Users can read their own quote preferences" on public.user_quote_preferences;
+create policy "Users can read their own quote preferences"
+  on public.user_quote_preferences for select to authenticated
+  using ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can create their own quote preferences" on public.user_quote_preferences;
+create policy "Users can create their own quote preferences"
+  on public.user_quote_preferences for insert to authenticated
+  with check ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can update their own quote preferences" on public.user_quote_preferences;
+create policy "Users can update their own quote preferences"
+  on public.user_quote_preferences for update to authenticated
+  using ((select auth.uid()) = user_id and public.is_active_account())
+  with check ((select auth.uid()) = user_id and public.is_active_account());
+
+create table if not exists public.user_ai_preferences (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  account_summary_level text not null default 'short' check (account_summary_level in ('off', 'one_line', 'short', 'full')),
+  account_summary_format text not null default 'paragraph' check (account_summary_format in ('paragraph', 'bullets')),
+  portfolio_summary_level text not null default 'account' check (portfolio_summary_level in ('account', 'off', 'one_line', 'short', 'full')),
+  portfolio_summary_format text not null default 'account' check (portfolio_summary_format in ('account', 'paragraph', 'bullets')),
+  include_journal_notes boolean not null default false,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.user_ai_preferences enable row level security;
+
+revoke all on table public.user_ai_preferences from anon, authenticated;
+grant select, insert, update on table public.user_ai_preferences to authenticated;
+grant all on table public.user_ai_preferences to service_role;
+
+drop policy if exists "Users can read their own AI preferences" on public.user_ai_preferences;
+create policy "Users can read their own AI preferences"
+  on public.user_ai_preferences for select to authenticated
+  using ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can create their own AI preferences" on public.user_ai_preferences;
+create policy "Users can create their own AI preferences"
+  on public.user_ai_preferences for insert to authenticated
+  with check ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can update their own AI preferences" on public.user_ai_preferences;
+create policy "Users can update their own AI preferences"
+  on public.user_ai_preferences for update to authenticated
+  using ((select auth.uid()) = user_id and public.is_active_account())
+  with check ((select auth.uid()) = user_id and public.is_active_account());
+
 create table if not exists public.portfolios (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null unique references auth.users(id) on delete cascade,
@@ -1610,12 +1683,34 @@ create table if not exists public.daily_ai_conclusions (
   job_run_id uuid references public.job_runs(id) on delete set null,
   conclusion text not null check (char_length(trim(conclusion)) between 1 and 2_000),
   details jsonb not null default '[]'::jsonb check (jsonb_typeof(details) = 'array'),
+  summary_format text not null default 'paragraph' check (summary_format in ('paragraph', 'bullets')),
+  journal_entry_ids jsonb not null default '[]'::jsonb check (jsonb_typeof(journal_entry_ids) = 'array'),
   source text not null default 'daily_batch' check (source in ('daily_batch', 'manual')),
   generated_at timestamptz not null default now(),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   unique (user_id, conclusion_date)
 );
+
+alter table public.daily_ai_conclusions
+  add column if not exists summary_format text not null default 'paragraph';
+
+alter table public.daily_ai_conclusions
+  add column if not exists journal_entry_ids jsonb not null default '[]'::jsonb;
+
+alter table public.daily_ai_conclusions
+  drop constraint if exists daily_ai_conclusions_summary_format_check;
+
+alter table public.daily_ai_conclusions
+  add constraint daily_ai_conclusions_summary_format_check
+  check (summary_format in ('paragraph', 'bullets'));
+
+alter table public.daily_ai_conclusions
+  drop constraint if exists daily_ai_conclusions_journal_entry_ids_check;
+
+alter table public.daily_ai_conclusions
+  add constraint daily_ai_conclusions_journal_entry_ids_check
+  check (jsonb_typeof(journal_entry_ids) = 'array');
 
 create index if not exists daily_ai_conclusions_user_date_idx
   on public.daily_ai_conclusions (user_id, conclusion_date desc);
@@ -2188,14 +2283,14 @@ begin
   );
 
   insert into public.daily_ai_conclusions (
-    id, user_id, conclusion_date, job_run_id, conclusion, details, source, generated_at,
+    id, user_id, conclusion_date, job_run_id, conclusion, details, summary_format, journal_entry_ids, source, generated_at,
     created_at, updated_at
   )
   select source.id, current_user_id, source.conclusion_date, null, source.conclusion,
-    source.details, source.source, coalesce(source.generated_at, now()),
+    source.details, coalesce(source.summary_format, 'paragraph'), coalesce(source.journal_entry_ids, '[]'::jsonb), source.source, coalesce(source.generated_at, now()),
     coalesce(source.created_at, now()), coalesce(source.updated_at, now())
   from jsonb_to_recordset(p_backup->'data'->'dailyAiConclusions') as source(
-    id uuid, conclusion_date date, conclusion text, details jsonb, source text,
+    id uuid, conclusion_date date, conclusion text, details jsonb, summary_format text, journal_entry_ids jsonb, source text,
     generated_at timestamptz, created_at timestamptz, updated_at timestamptz
   );
 

@@ -35,6 +35,10 @@ bun install
 
 Yahoo Finance 與 TWSE 不需要金鑰；Fugle、Alpha Vantage、FRED 使用 `.env` 中的 API 金鑰，FinMind token 可選。市場廣度的「淨」數值為上漲家數減下跌家數，不作為買賣訊號。市場背景每日保存到 `market_daily_snapshots`，USD/TWD 每日匯率保存到 `exchange_rate_daily_snapshots`，所有訪客可讀取，只有 server-side `NUXT_SUPABASE_SERVICE_ROLE_KEY` 可寫入。
 
+登入後可在「我的帳號」分別調整台股與美股的來源順序；行情 API 會在 server 端驗證並依序 fallback，畫面顯示每筆行情的實際來源、資料日期與不可用狀態。偏好表為 `user_quote_preferences`，尚未套用最新 `supabase/setup.sql` 時會先使用目前裝置保存。
+
+登入後也可在「我的帳號」調整 AI 摘要開關、長度與段落／條列格式；投資組合可覆寫帳號預設，投資筆記預設不提供給 AI。只有使用者主動開啟筆記授權時，今日結論才會使用最新最多 8 則筆記；單則筆記整理仍需逐則主動觸發。偏好表為 `user_ai_preferences`，尚未套用最新 `supabase/setup.sql` 時會先使用目前裝置保存。
+
 投資組合總額、配置、現金換算與資產快照可顯示為 TWD 或 USD；個別持股價格、平均成本與交易紀錄維持原始幣別。每日資產快照以 TWD 保存當日基準值與當天匯率，歷史趨勢不會被今天的匯率改寫。
 
 第一次使用市場背景前，請在 Supabase SQL Editor 執行 `supabase/setup.sql`，並在 `.env` 補上只供 server 使用的 `NUXT_SUPABASE_SERVICE_ROLE_KEY`。這個 key 不可放在任何 `NUXT_PUBLIC_*` 變數中。
@@ -77,7 +81,7 @@ where user_id = '替換成你的 user id';
 2. 讀取已設定起始資產的投資組合，取得完整行情後保存 `daily_asset_snapshots`。
 3. 取得當日共享 USD/TWD 匯率，將匯率日期與來源一併寫入資產快照。
 4. 保存每位使用者的 `daily_data_status`；行情不完整時標記 `partial`，不保存不完整快照或 AI 結論。
-5. 生成並保存 `daily_ai_conclusions`；AI 失敗時保留快照並標記結論階段失敗。
+5. 依帳號與投資組合 AI 偏好生成並保存 `daily_ai_conclusions`；AI 關閉時仍保留原始資料，AI 失敗時保留快照並標記結論階段失敗。
 
 部署 Nuxt server 後，在 GitHub repository secrets 設定 `DAILY_BATCH_URL`（例如 `https://你的部署網域`）與 `DAILY_BATCH_SECRET`；server 的 `.env` 需設定相同的 `NUXT_DAILY_BATCH_SECRET`、`NUXT_SUPABASE_SERVICE_ROLE_KEY`，以及行情／Gemini 金鑰。先在 Supabase SQL Editor 執行最新的 `supabase/setup.sql`。
 

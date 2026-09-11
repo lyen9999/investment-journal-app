@@ -2,6 +2,12 @@ import { timingSafeEqual } from 'node:crypto'
 import { createError, getHeader } from 'h3'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import {
+  createDefaultAiPreferences,
+  normalizeAiPreferences,
+  resolvePortfolioAiPreferences,
+  type AiPreferences,
+} from '../../../app/utils/ai-preferences'
+import {
   calculatePortfolioSummary,
   holdingKey,
   parsePortfolioState,
@@ -47,6 +53,12 @@ interface PortfolioRow {
   state: unknown
 }
 
+interface JournalEntryContext {
+  id: string
+  entryDate: string
+  content: string
+}
+
 interface ParsedPortfolio {
   userId: string
   state: PortfolioState
@@ -88,6 +100,32 @@ function matchesSecret(provided: string, expected: string): boolean {
 
 function errorMessage(error: unknown): string {
   return (error instanceof Error ? error.message : '未知錯誤').slice(0, 500)
+}
+
+async function readAiPreferences(client: SupabaseClient): Promise<Map<string, AiPreferences>> {
+  const { data, error } = await client
+    .from('user_ai_preferences')
+    .select('user_id, account_summary_level, account_summary_format, portfolio_summary_level, portfolio_summary_format, include_journal_notes')
+  if (error) return new Map()
+
+  return new Map((data ?? []).map((row) => [row.user_id, normalizeAiPreferences(row)]))
+}
+
+async function readJournalEntries(client: SupabaseClient, userId: string): Promise<JournalEntryContext[]> {
+  const { data, error } = await client
+    .from('journal_entries')
+    .select('id, entry_date, content, created_at')
+    .eq('user_id', userId)
+    .order('entry_date', { ascending: false })
+    .order('created_at', { ascending: false })
+    .limit(8)
+  if (error) throw error
+
+  return (data ?? []).map((entry) => ({
+    id: entry.id,
+    entryDate: entry.entry_date,
+    content: String(entry.content).trim().slice(0, 500),
+  }))
 }
 
 function toNumber(value: number): number {
@@ -213,6 +251,8 @@ async function saveConclusion(
       job_run_id: jobRunId,
       conclusion: result.conclusion.trim(),
       details: result.details,
+      summary_format: result.format,
+      journal_entry_ids: result.journalEntryIds,
       source: 'daily_batch',
       generated_at: result.generatedAt,
       updated_at: new Date().toISOString(),
@@ -224,6 +264,7 @@ async function saveConclusion(
 function conclusionContext(
   summary: ReturnType<typeof calculatePortfolioSummary>,
   quoteUpdatedAt: string,
+  journalEntries: JournalEntryContext[] = [],
 ): TodayConclusionContext {
   return {
     displayCurrency: summary.displayCurrency,
@@ -238,6 +279,7 @@ function conclusionContext(
       allocation: holding.allocation,
     })),
     quoteUpdatedAt,
+    journalEntries,
   }
 }
 
@@ -290,6 +332,7 @@ export default defineEventHandler(async (event) => {
     if (error) throw error
 
     const portfolios = (data ?? []) as PortfolioRow[]
+    const aiPreferencesByUser = await readAiPreferences(client)
     const pendingUpdatedAt = new Date().toISOString()
     if (portfolios.length > 0) {
       const { error: pendingError } = await client
@@ -464,11 +507,37 @@ export default defineEventHandler(async (event) => {
         continue
       }
 
+      const userAiPreferences = aiPreferencesByUser.get(portfolio.user_id) ?? createDefaultAiPreferences()
+      const resolvedAiPreferences = resolvePortfolioAiPreferences(userAiPreferences)
+      if (resolvedAiPreferences.length === 'off') {
+        counts.success += 1
+        await saveDailyStatus(client, {
+          userId: portfolio.user_id,
+          statusDate: runDate,
+          jobRunId: started.row.id,
+          overallStatus: 'success',
+          quoteStatus: 'success',
+          snapshotStatus: 'success',
+          conclusionStatus: 'skipped',
+          missingSymbols: [],
+          quoteDataDates: userDataDates,
+          quoteSources: userSources,
+          message: 'AI 今日結論依帳號設定關閉，原始資料已保存。',
+        })
+        continue
+      }
+
+      let journalEntries: JournalEntryContext[] = []
+
       try {
+        if (resolvedAiPreferences.includeJournalNotes) {
+          journalEntries = await readJournalEntries(client, portfolio.user_id)
+        }
         if (!config.geminiApiKey) throw new Error('尚未設定 Gemini API 金鑰')
-        const conclusion = await generateTodayConclusion(conclusionContext(summary, fetchedAt), {
+        const conclusion = await generateTodayConclusion(conclusionContext(summary, fetchedAt, journalEntries), {
           apiKey: config.geminiApiKey,
           model: config.geminiModel || 'gemini-2.5-flash',
+          preferences: userAiPreferences,
         })
         await saveConclusion(client, portfolio.user_id, runDate, started.row.id, conclusion)
         const rateWarning = hasForeignCurrency ? exchangeRateWarning : null

@@ -2,8 +2,10 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, shallowRef, watch } from 'vue'
 import type { User } from '@supabase/supabase-js'
 import AccountPanel from './components/account/AccountPanel.vue'
+import AiPreferences from './components/account/AiPreferences.vue'
 import DataExportPanel from './components/account/DataExportPanel.vue'
 import DataImportPanel from './components/account/DataImportPanel.vue'
+import QuoteSourcePreferences from './components/account/QuoteSourcePreferences.vue'
 import AdminPanel from './components/admin/AdminPanel.vue'
 import GoalForm from './components/goals/GoalForm.vue'
 import GoalList from './components/goals/GoalList.vue'
@@ -42,6 +44,19 @@ import {
   NEWS_STALE_AFTER_MS,
 } from './utils/data-freshness'
 import { selectQuoteSources } from './utils/market-sources'
+import {
+  createDefaultAiPreferences,
+  normalizeAiPreferences,
+  resolvePortfolioAiPreferences,
+  type AiPreferences as AiPreferenceState,
+} from './utils/ai-preferences'
+import {
+  createDefaultQuoteSourcePreferences,
+  normalizeQuoteSourcePreferences,
+  sourceOrderForMarket,
+  type QuoteSourceKey,
+  type QuoteSourcePreferences as QuoteSourcePreferenceState,
+} from './utils/quote-sources'
 import { useMarketBackground } from './composables/useMarketBackground'
 import {
   cloneLayoutConfig,
@@ -93,6 +108,8 @@ interface TodayConclusion {
   conclusion: string
   details: string[]
   generatedAt: string
+  format: 'paragraph' | 'bullets'
+  usedJournalEntryIds: string[]
   conclusionDate?: string
   source?: 'daily_batch' | 'manual' | 'live'
 }
@@ -124,6 +141,7 @@ interface NewsSummary {
   disclaimer: string
   translatedTitles: string[]
   generatedAt: string
+  format: 'paragraph' | 'bullets'
 }
 
 interface LedgerMutation {
@@ -287,6 +305,8 @@ const defaultTodayConclusion: TodayConclusion = {
     '它不替你下買賣決定，你可以把它當成今天的資料整理。',
   ],
   generatedAt: '',
+  format: 'paragraph',
+  usedJournalEntryIds: [],
 }
 
 const defaultNewsSummary: NewsSummary = {
@@ -295,6 +315,24 @@ const defaultNewsSummary: NewsSummary = {
   disclaimer: '新聞摘要只幫你快速了解背景，不代表買賣建議。',
   translatedTitles: [],
   generatedAt: '',
+  format: 'paragraph',
+}
+
+const disabledTodayConclusion: TodayConclusion = {
+  conclusion: 'AI 今日整理目前關閉；原始投資資料仍可查看。',
+  details: [],
+  generatedAt: '',
+  format: 'paragraph',
+  usedJournalEntryIds: [],
+}
+
+const disabledNewsSummary: NewsSummary = {
+  conclusion: 'AI 新聞摘要目前關閉；你仍可以直接閱讀原始新聞。',
+  highlights: [],
+  disclaimer: 'AI 新聞摘要已關閉；新聞原文仍可查看。',
+  translatedTitles: [],
+  generatedAt: '',
+  format: 'paragraph',
 }
 
 const supabase = useInvestmentSupabase()
@@ -319,6 +357,20 @@ const quoteError = shallowRef('')
 const quoteUpdatedAt = shallowRef('')
 const quoteDataDates = shallowRef<Record<string, string>>({})
 const quoteSources = shallowRef<Record<string, string>>({})
+const quoteSourceKeys = shallowRef<Record<string, QuoteSourceKey>>({})
+const quoteStatuses = shallowRef<Record<string, 'available' | 'unavailable'>>({})
+const quoteSourcePreferences = shallowRef<QuoteSourcePreferenceState>(createDefaultQuoteSourcePreferences())
+const quoteSourcePreferenceLoading = shallowRef(false)
+const quoteSourcePreferenceSaving = shallowRef(false)
+const quoteSourcePreferencePersistence = shallowRef<'local' | 'cloud'>('local')
+const quoteSourcePreferenceMessage = shallowRef('')
+const quoteSourcePreferenceError = shallowRef('')
+const aiPreferences = shallowRef<AiPreferenceState>(createDefaultAiPreferences())
+const aiPreferenceLoading = shallowRef(false)
+const aiPreferenceSaving = shallowRef(false)
+const aiPreferencePersistence = shallowRef<'local' | 'cloud'>('local')
+const aiPreferenceMessage = shallowRef('')
+const aiPreferenceError = shallowRef('')
 const displayCurrency = shallowRef<Currency>('TWD')
 const savedDisplayCurrency = shallowRef<Currency>('TWD')
 const exchangeRate = shallowRef<ExchangeRateData | null>(null)
@@ -437,6 +489,215 @@ let parallaxPanel: HTMLElement | null = null
 const selectedLayout = computed(() => layoutCatalog.value.find((layout) => layout.id === activeLayoutId.value) ?? null)
 const layoutDirty = computed(() => !selectedLayout.value || JSON.stringify(activeLayoutConfig.value) !== JSON.stringify(selectedLayout.value.config))
 const layoutStorageLabel = computed(() => layoutPersistence.value === 'cloud' ? '登入後・雲端保存' : '目前裝置保存')
+const quoteSourcePreferenceStorageLabel = computed(() => quoteSourcePreferencePersistence.value === 'cloud' ? '登入後・雲端保存' : '目前裝置保存')
+const aiPreferenceStorageLabel = computed(() => aiPreferencePersistence.value === 'cloud' ? '登入後・雲端保存' : '目前裝置保存')
+
+const quoteSourcePreferenceStorageKey = (userId: string | null): string =>
+  `investment-journal-quote-source-preferences${userId ? `-${userId}` : ''}`
+
+function cloneQuoteSourcePreferences(preferences: QuoteSourcePreferenceState): QuoteSourcePreferenceState {
+  return {
+    TW: [...preferences.TW],
+    US: [...preferences.US],
+  }
+}
+
+function readLocalQuoteSourcePreferences(userId: string | null): QuoteSourcePreferenceState {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(quoteSourcePreferenceStorageKey(userId)) ?? 'null')
+    return normalizeQuoteSourcePreferences(raw)
+  } catch {
+    return createDefaultQuoteSourcePreferences()
+  }
+}
+
+function persistLocalQuoteSourcePreferences(userId: string | null): void {
+  try {
+    window.localStorage.setItem(
+      quoteSourcePreferenceStorageKey(userId),
+      JSON.stringify(quoteSourcePreferences.value),
+    )
+  } catch {
+    // Keep the current preference in memory when local storage is unavailable.
+  }
+}
+
+function loadLocalQuoteSourcePreferences(userId: string | null): void {
+  quoteSourcePreferences.value = readLocalQuoteSourcePreferences(userId)
+  quoteSourcePreferencePersistence.value = 'local'
+  quoteSourcePreferenceMessage.value = ''
+  quoteSourcePreferenceError.value = ''
+}
+
+async function loadCloudQuoteSourcePreferences(userId: string): Promise<void> {
+  if (!supabase) {
+    loadLocalQuoteSourcePreferences(userId)
+    return
+  }
+
+  quoteSourcePreferenceLoading.value = true
+  quoteSourcePreferenceError.value = ''
+  try {
+    const { data, error } = await supabase
+      .from('user_quote_preferences')
+      .select('tw_source_order, us_source_order')
+      .eq('user_id', userId)
+      .maybeSingle()
+    if (error) throw error
+
+    const next = data
+      ? normalizeQuoteSourcePreferences(data)
+      : readLocalQuoteSourcePreferences(userId)
+    quoteSourcePreferences.value = next
+    persistLocalQuoteSourcePreferences(userId)
+    quoteSourcePreferencePersistence.value = 'cloud'
+  } catch {
+    const fallbackMessage = '雲端來源順序目前讀不到，先使用這台裝置的設定。'
+    loadLocalQuoteSourcePreferences(userId)
+    quoteSourcePreferenceError.value = fallbackMessage
+  } finally {
+    quoteSourcePreferenceLoading.value = false
+  }
+}
+
+async function saveQuoteSourcePreferences(next: QuoteSourcePreferenceState): Promise<void> {
+  const normalized = normalizeQuoteSourcePreferences(next)
+  quoteSourcePreferences.value = cloneQuoteSourcePreferences(normalized)
+  persistLocalQuoteSourcePreferences(currentUser.value?.id ?? null)
+  quoteSourcePreferenceSaving.value = true
+  quoteSourcePreferenceMessage.value = ''
+  quoteSourcePreferenceError.value = ''
+
+  try {
+    if (quoteSourcePreferencePersistence.value === 'cloud' && supabase && currentUser.value) {
+      const { error } = await supabase
+        .from('user_quote_preferences')
+        .upsert({
+          user_id: currentUser.value.id,
+          tw_source_order: normalized.TW,
+          us_source_order: normalized.US,
+          updated_at: new Date().toISOString(),
+        }, { onConflict: 'user_id' })
+      if (error) throw error
+    } else {
+      quoteSourcePreferencePersistence.value = 'local'
+    }
+
+    quoteSourcePreferenceMessage.value = '行情來源順序已保存；只影響 fallback 順序。'
+    await loadMarketPrices(portfolio.value)
+  } catch {
+    quoteSourcePreferencePersistence.value = 'local'
+    quoteSourcePreferenceError.value = '雲端保存不了，已先保存在這台裝置；新順序仍會套用。'
+    await loadMarketPrices(portfolio.value)
+  } finally {
+    quoteSourcePreferenceSaving.value = false
+  }
+}
+
+const aiPreferenceStorageKey = (userId: string | null): string =>
+  `investment-journal-ai-preferences${userId ? `-${userId}` : ''}`
+
+function cloneAiPreferences(preferences: AiPreferenceState): AiPreferenceState {
+  return { ...preferences }
+}
+
+function readLocalAiPreferences(userId: string | null): AiPreferenceState {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(aiPreferenceStorageKey(userId)) ?? 'null')
+    return normalizeAiPreferences(raw)
+  } catch {
+    return createDefaultAiPreferences()
+  }
+}
+
+function persistLocalAiPreferences(userId: string | null): void {
+  try {
+    window.localStorage.setItem(aiPreferenceStorageKey(userId), JSON.stringify(aiPreferences.value))
+  } catch {
+    // Keep the current preference in memory when local storage is unavailable.
+  }
+}
+
+function loadLocalAiPreferences(userId: string | null): void {
+  aiPreferences.value = readLocalAiPreferences(userId)
+  aiPreferencePersistence.value = 'local'
+  aiPreferenceMessage.value = ''
+  aiPreferenceError.value = ''
+}
+
+async function loadCloudAiPreferences(userId: string): Promise<void> {
+  if (!supabase) {
+    loadLocalAiPreferences(userId)
+    return
+  }
+
+  aiPreferenceLoading.value = true
+  aiPreferenceError.value = ''
+  try {
+    const { data, error } = await supabase
+      .from('user_ai_preferences')
+      .select('account_summary_level, account_summary_format, portfolio_summary_level, portfolio_summary_format, include_journal_notes')
+      .eq('user_id', userId)
+      .maybeSingle()
+    if (error) throw error
+
+    aiPreferences.value = data
+      ? normalizeAiPreferences(data)
+      : readLocalAiPreferences(userId)
+    persistLocalAiPreferences(userId)
+    aiPreferencePersistence.value = 'cloud'
+  } catch {
+    const fallbackMessage = '雲端 AI 偏好目前讀不到，先使用這台裝置的設定。'
+    loadLocalAiPreferences(userId)
+    aiPreferenceError.value = fallbackMessage
+  } finally {
+    aiPreferenceLoading.value = false
+  }
+}
+
+async function saveAiPreferences(next: AiPreferenceState): Promise<void> {
+  const normalized = normalizeAiPreferences(next)
+  aiPreferences.value = cloneAiPreferences(normalized)
+  persistLocalAiPreferences(currentUser.value?.id ?? null)
+  aiPreferenceSaving.value = true
+  aiPreferenceMessage.value = ''
+  aiPreferenceError.value = ''
+
+  try {
+    if (aiPreferencePersistence.value === 'cloud' && supabase && currentUser.value) {
+      const { error } = await supabase
+        .from('user_ai_preferences')
+        .upsert({
+          user_id: currentUser.value.id,
+          account_summary_level: normalized.accountLength,
+          account_summary_format: normalized.accountFormat,
+          portfolio_summary_level: normalized.portfolioLength,
+          portfolio_summary_format: normalized.portfolioFormat,
+          include_journal_notes: normalized.includeJournalNotes,
+          updated_at: new Date().toISOString(),
+        }, { onConflict: 'user_id' })
+      if (error) throw error
+    } else {
+      aiPreferencePersistence.value = 'local'
+    }
+
+    aiPreferenceMessage.value = 'AI 偏好已保存；新的整理會依這些設定產生。'
+    await Promise.all([loadTodayConclusion(), loadNewsSummary()])
+  } catch {
+    aiPreferencePersistence.value = 'local'
+    aiPreferenceError.value = '雲端保存不了，已先保存在這台裝置；新設定仍會套用。'
+    await Promise.all([loadTodayConclusion(), loadNewsSummary()])
+  } finally {
+    aiPreferenceSaving.value = false
+  }
+}
+
+async function aiRequestHeaders(): Promise<Record<string, string>> {
+  if (!supabase) throw new Error('請先用 Google 登入。')
+  const { data, error } = await supabase.auth.getSession()
+  if (error || !data.session) throw new Error('登入狀態已變更，請重新登入。')
+  return { Authorization: `Bearer ${data.session.access_token}` }
+}
 
 function moduleOrderIndex(key: ModuleKey): number {
   const index = activeLayoutConfig.value.order.indexOf(key)
@@ -902,6 +1163,26 @@ const quoteSourceLabel = computed(() => {
   return sources.length > 0 ? sources.join('、') : '多來源行情'
 })
 
+function formatQuoteDataDate(value: string | undefined): string {
+  if (!value) return '尚未取得'
+  return new Intl.DateTimeFormat('zh-TW', {
+    dateStyle: 'medium',
+    timeZone: 'Asia/Taipei',
+  }).format(new Date(`${value}T00:00:00+08:00`))
+}
+
+function quoteSourceStatus(key: string): string {
+  if (quoteStatuses.value[key] === 'unavailable') return '目前不可用'
+
+  const sourceKey = quoteSourceKeys.value[key]
+  if (!sourceKey) return '尚未取得'
+
+  const market = key.startsWith('TW:') ? 'TW' : 'US'
+  return sourceOrderForMarket(market, quoteSourcePreferences.value)[0] === sourceKey
+    ? '主要來源'
+    : 'fallback'
+}
+
 const currentTransactionCount = computed(() =>
   transactions.value.filter((transaction) => transaction.status !== 'superseded').length,
 )
@@ -1044,6 +1325,19 @@ const formatJournalDate = (value: string): string =>
     timeZone: 'Asia/Taipei',
   }).format(new Date(`${value}T00:00:00+08:00`))
 
+function aiJournalEntryIdsForToday(): string[] {
+  if (!resolvePortfolioAiPreferences(aiPreferences.value).includeJournalNotes) return []
+  // ponytail: latest eight notes keep the prompt bounded; expand only when note relevance becomes a real need.
+  return journalEntries.value.slice(0, 8).map((entry) => entry.id)
+}
+
+function journalEntryLabel(id: string): string {
+  const entry = journalEntries.value.find((item) => item.id === id)
+  if (!entry) return `筆記 ${id.slice(0, 8)}（內容目前不在清單）`
+  const preview = entry.content.trim().slice(0, 80)
+  return `${formatJournalDate(entry.entryDate)} · ${preview}${entry.content.trim().length > 80 ? '…' : ''}`
+}
+
 function formatTodayLabel(): string {
   const parts = new Intl.DateTimeFormat('zh-TW', {
     weekday: 'long',
@@ -1173,6 +1467,8 @@ function resetPreviewState(): void {
   quoteUpdatedAt.value = ''
   quoteDataDates.value = {}
   quoteSources.value = {}
+  quoteSourceKeys.value = {}
+  quoteStatuses.value = {}
   exchangeRateAutoRefreshAttempted.value = false
   journalEntries.value = []
   journalError.value = ''
@@ -1252,6 +1548,8 @@ async function loadMarketPrices(state: PortfolioState): Promise<void> {
     marketPrices.value = pricesForPortfolio(state)
     quoteDataDates.value = {}
     quoteSources.value = {}
+    quoteSourceKeys.value = {}
+    quoteStatuses.value = {}
     quoteUpdatedAt.value = ''
     return
   }
@@ -1264,9 +1562,16 @@ async function loadMarketPrices(state: PortfolioState): Promise<void> {
       prices: Record<string, number>
       dataDates: Record<string, string>
       sources: Record<string, string>
+      sourceKeys: Record<string, QuoteSourceKey>
       failed: string[]
       fetchedAt: string
-    }>('/api/quotes', { query: { symbols } })
+    }>('/api/quotes', {
+      query: {
+        symbols,
+        twSources: quoteSourcePreferences.value.TW.join(','),
+        usSources: quoteSourcePreferences.value.US.join(','),
+      },
+    })
 
     const fallbackPrices = {
       ...pricesForPortfolio(state),
@@ -1281,6 +1586,14 @@ async function loadMarketPrices(state: PortfolioState): Promise<void> {
       ...quoteSources.value,
       ...selectQuoteSources(data.sources, holdingKeys),
     }
+    quoteSourceKeys.value = {
+      ...quoteSourceKeys.value,
+      ...data.sourceKeys,
+    }
+    quoteStatuses.value = {
+      ...quoteStatuses.value,
+      ...Object.fromEntries(symbolKeys.map((key) => [key, data.failed.includes(key) ? 'unavailable' : 'available'])) as Record<string, 'available' | 'unavailable'>,
+    }
     quoteUpdatedAt.value = data.fetchedAt
     if (data.failed.length > 0) {
       quoteError.value = '有些標的的行情暫時更新不了，先顯示最後一筆可用價格。'
@@ -1290,6 +1603,10 @@ async function loadMarketPrices(state: PortfolioState): Promise<void> {
     marketPrices.value = {
       ...pricesForPortfolio(state),
       ...marketPrices.value,
+    }
+    quoteStatuses.value = {
+      ...quoteStatuses.value,
+      ...Object.fromEntries(symbolKeys.map((key) => [key, 'unavailable'])) as Record<string, 'available' | 'unavailable'>,
     }
     quoteError.value = '行情暫時更新不了，先顯示最後一筆可用價格。'
   } finally {
@@ -1425,6 +1742,13 @@ async function loadTodayConclusion(): Promise<void> {
   if (!currentUser.value || !portfolioSummary.value) return
   if (todayConclusionLoading.value) return
 
+  const resolvedAiPreferences = resolvePortfolioAiPreferences(aiPreferences.value)
+  if (resolvedAiPreferences.length === 'off') {
+    todayConclusion.value = { ...disabledTodayConclusion }
+    todayConclusionError.value = ''
+    return
+  }
+
   if (todayConclusionSourcesStale.value) {
     todayConclusionError.value = todayConclusionFreshnessMessage.value
     return
@@ -1434,12 +1758,16 @@ async function loadTodayConclusion(): Promise<void> {
   todayConclusionError.value = ''
 
   try {
+    const headers = await aiRequestHeaders()
     const data = await $fetch<TodayConclusion>('/api/ai/today-conclusion', {
       method: 'POST',
+      headers,
       body: {
         summary: {
           ...portfolioSummary.value,
           quoteUpdatedAt: quoteUpdatedAt.value,
+          aiPreferences: aiPreferences.value,
+          journalEntryIds: aiJournalEntryIdsForToday(),
         },
       },
     })
@@ -1469,7 +1797,7 @@ async function loadDailyBatchState(userId: string): Promise<void> {
         .limit(1),
       supabase
         .from('daily_ai_conclusions')
-        .select('conclusion_date, conclusion, details, source, generated_at')
+        .select('conclusion_date, conclusion, details, source, generated_at, summary_format, journal_entry_ids')
         .eq('user_id', userId)
         .eq('conclusion_date', statusDate)
         .order('conclusion_date', { ascending: false })
@@ -1502,13 +1830,21 @@ async function loadDailyBatchState(userId: string): Promise<void> {
 
     const saved = conclusionResult.data?.[0]
     const details = Array.isArray(saved?.details)
-      ? saved.details.filter((detail): detail is string => typeof detail === 'string').slice(0, 4)
+      ? saved.details.filter((detail): detail is string => typeof detail === 'string').slice(0, 8)
       : []
+    if (resolvePortfolioAiPreferences(aiPreferences.value).length === 'off') {
+      todayConclusion.value = { ...disabledTodayConclusion }
+      return
+    }
     if (saved && typeof saved.conclusion === 'string' && saved.conclusion.trim() && typeof saved.generated_at === 'string') {
       todayConclusion.value = {
         conclusion: saved.conclusion,
         details,
         generatedAt: saved.generated_at,
+        format: saved.summary_format === 'bullets' ? 'bullets' : 'paragraph',
+        usedJournalEntryIds: Array.isArray(saved.journal_entry_ids)
+          ? saved.journal_entry_ids.filter((id): id is string => typeof id === 'string').slice(0, 8)
+          : [],
         conclusionDate: typeof saved.conclusion_date === 'string' ? saved.conclusion_date : undefined,
         source: saved.source === 'daily_batch' ? 'daily_batch' : 'manual',
       }
@@ -1546,9 +1882,14 @@ async function loadNewsSummary(): Promise<void> {
       return
     }
 
+    if (aiPreferences.value.accountLength === 'off') {
+      newsSummary.value = { ...disabledNewsSummary }
+      return
+    }
+
     const summary = await $fetch<NewsSummary>('/api/ai/news-summary', {
       method: 'POST',
-      body: { articles: feed.articles },
+      body: { articles: feed.articles, aiPreferences: aiPreferences.value },
     })
     newsSummary.value = summary
     newsArticles.value = feed.articles.map((article, index) => ({
@@ -1682,9 +2023,13 @@ async function loadAccountProfile(): Promise<boolean> {
 async function handleAuthenticatedSession(userId: string): Promise<void> {
   if (await loadAccountProfile()) {
     await loadCloudLayouts(userId)
+    await loadCloudQuoteSourcePreferences(userId)
+    await loadCloudAiPreferences(userId)
     await loadCloudPortfolio(userId)
   } else {
     loadLocalLayouts(null)
+    loadLocalQuoteSourcePreferences(null)
+    loadLocalAiPreferences(null)
   }
 }
 
@@ -2071,8 +2416,10 @@ async function summarizeJournalEntry(entry: JournalEntry): Promise<void> {
   summarizingJournalId.value = entry.id
 
   try {
+    const headers = await aiRequestHeaders()
     const result = await $fetch<{ summary: string }>('/api/ai/journal-summary', {
       method: 'POST',
+      headers,
       body: { content: entry.content },
     })
     const { data, error } = await supabase
@@ -2579,6 +2926,8 @@ let authSubscription: { unsubscribe: () => void } | null = null
 onMounted(async () => {
   journalForm.entryDate = todayInTaipei()
   loadLocalLayouts(null)
+  loadLocalQuoteSourcePreferences(null)
+  loadLocalAiPreferences(null)
   await nextTick()
   void setupScrollTrigger()
   await loadExchangeRate()
@@ -2595,6 +2944,8 @@ onMounted(async () => {
       accountProfile.value = null
       resetPreviewState()
       loadLocalLayouts(null)
+      loadLocalQuoteSourcePreferences(null)
+      loadLocalAiPreferences(null)
       void loadExchangeRate()
       void loadNewsSummary()
       return
@@ -2744,6 +3095,28 @@ onUnmounted(() => {
           v-if="routeSection === 'account'"
           @deleted="signOut"
         />
+        <QuoteSourcePreferences
+          v-if="routeSection === 'account'"
+          :enabled="Boolean(currentUser && accountProfile?.status === 'active')"
+          :preferences="quoteSourcePreferences"
+          :loading="quoteSourcePreferenceLoading"
+          :saving="quoteSourcePreferenceSaving"
+          :persistence-label="quoteSourcePreferenceStorageLabel"
+          :message="quoteSourcePreferenceMessage"
+          :error="quoteSourcePreferenceError"
+          @save="saveQuoteSourcePreferences"
+        />
+        <AiPreferences
+          v-if="routeSection === 'account'"
+          :enabled="Boolean(currentUser && accountProfile?.status === 'active')"
+          :preferences="aiPreferences"
+          :loading="aiPreferenceLoading"
+          :saving="aiPreferenceSaving"
+          :persistence-label="aiPreferenceStorageLabel"
+          :message="aiPreferenceMessage"
+          :error="aiPreferenceError"
+          @save="saveAiPreferences"
+        />
         <DataExportPanel
           v-if="routeSection === 'account'"
           :client="supabase"
@@ -2808,8 +3181,19 @@ onUnmounted(() => {
           <p v-else class="summary-note">這裡只整理目前有的資料；要不要交易，由你自己決定。</p>
           <details v-if="todayConclusion.details.length > 0" class="summary-details">
             <summary>看完整整理</summary>
-            <ul>
+            <ul v-if="todayConclusion.format === 'bullets'">
               <li v-for="detail in todayConclusion.details" :key="detail">{{ detail }}</li>
+            </ul>
+            <div v-else class="summary-paragraphs">
+              <p v-for="detail in todayConclusion.details" :key="detail">{{ detail }}</p>
+            </div>
+          </details>
+          <details v-if="todayConclusion.usedJournalEntryIds.length > 0" class="summary-details">
+            <summary>本次使用的投資筆記（{{ todayConclusion.usedJournalEntryIds.length }} 則）</summary>
+            <ul>
+              <li v-for="id in todayConclusion.usedJournalEntryIds" :key="id">
+                <a href="#notes">{{ journalEntryLabel(id) }}</a>
+              </li>
             </ul>
           </details>
           <div class="summary-meta" aria-label="AI 整理資料">
@@ -2968,6 +3352,8 @@ onUnmounted(() => {
                     <strong>{{ holdingNames[holdingKey(holding.market, holding.symbol)] ?? holding.symbol }}</strong>
                     <span>{{ holding.symbol }} · 持有 {{ formatQuantity(holding.quantity) }} 股</span>
                     <span>現價 {{ formatMoney(holding.currentPrice, holding.currency) }} · 平均成本 {{ formatMoney(holding.averageCost, holding.currency) }}</span>
+                    <span>行情來源 {{ quoteSources[holdingKey(holding.market, holding.symbol)] ?? '尚未取得' }} · {{ quoteSourceStatus(holdingKey(holding.market, holding.symbol)) }}</span>
+                    <span>資料日期 {{ formatQuoteDataDate(quoteDataDates[holdingKey(holding.market, holding.symbol)]) }}</span>
                     <span v-if="quoteStaleKeys.has(holdingKey(holding.market, holding.symbol))" class="holding-warning">行情日期比較早</span>
                   </div>
                   <div class="holding-value">
@@ -6363,6 +6749,21 @@ onUnmounted(() => {
       gap: 6px;
       margin: 12px 0 0;
       padding-left: 18px;
+    }
+
+    .summary-paragraphs {
+      display: grid;
+      gap: 8px;
+      margin-top: 12px;
+    }
+
+    .summary-paragraphs p {
+      margin: 0;
+      line-height: 1.65;
+    }
+
+    .summary-details a {
+      color: var(--green);
     }
 
     .summary-meta {

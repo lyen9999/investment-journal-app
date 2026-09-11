@@ -1,4 +1,5 @@
 import { createError, getQuery, getRequestIP, setResponseHeader } from 'h3'
+import { normalizeQuoteSourcePreferences } from '../../app/utils/quote-sources'
 import { fetchMarketQuotes, hasCompleteQuoteData } from '../utils/quotes'
 import { createRateLimiter } from '../utils/rate-limit'
 
@@ -24,8 +25,13 @@ function parseSymbols(value: unknown): Array<{ market: 'TW' | 'US'; symbol: stri
   }>
 }
 
+function parseSourceOrder(value: unknown): string[] | undefined {
+  return typeof value === 'string' ? value.split(',').map((item) => item.trim()) : undefined
+}
+
 export default defineEventHandler(async (event) => {
   const config = useRuntimeConfig(event)
+  const query = getQuery(event)
   const rateLimit = quoteRateLimiter.check(getRequestIP(event) ?? 'unknown')
   if (!rateLimit.allowed) {
     setResponseHeader(event, 'Retry-After', String(rateLimit.retryAfterSeconds))
@@ -35,7 +41,7 @@ export default defineEventHandler(async (event) => {
     })
   }
 
-  const symbols = parseSymbols(getQuery(event).symbols)
+  const symbols = parseSymbols(query.symbols)
   if (symbols.length === 0) {
     throw createError({
       statusCode: 400,
@@ -48,7 +54,10 @@ export default defineEventHandler(async (event) => {
     finmindToken: config.finmindToken,
     alphaVantageApiKey: config.alphaVantageApiKey,
     fredApiKey: config.fredApiKey,
-  })
+  }, normalizeQuoteSourcePreferences({
+    TW: parseSourceOrder(query.twSources),
+    US: parseSourceOrder(query.usSources),
+  }))
 
   const completeResults = results.filter(hasCompleteQuoteData)
 
@@ -61,6 +70,11 @@ export default defineEventHandler(async (event) => {
     ),
     sources: Object.fromEntries(
       completeResults.map((result) => [result.key, result.source]),
+    ),
+    sourceKeys: Object.fromEntries(
+      completeResults
+        .filter((result) => result.sourceKey)
+        .map((result) => [result.key, result.sourceKey]),
     ),
     failed: results.filter((result) => !hasCompleteQuoteData(result)).map((result) => result.key),
     fetchedAt: new Date().toISOString(),

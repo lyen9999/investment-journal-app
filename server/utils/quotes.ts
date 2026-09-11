@@ -1,4 +1,11 @@
-type Market = 'TW' | 'US'
+import {
+  createDefaultQuoteSourcePreferences,
+  quoteSourceLabel,
+  sourceOrderForMarket,
+} from '../../app/utils/quote-sources.ts'
+import type { QuoteMarket, QuoteSourceKey, QuoteSourcePreferences } from '../../app/utils/quote-sources.ts'
+
+type Market = QuoteMarket
 
 export interface QuoteRequest {
   market: Market
@@ -17,6 +24,7 @@ export interface MarketQuoteResult {
   price: number | null
   dataDate: string | null
   source?: string
+  sourceKey?: QuoteSourceKey
 }
 
 export function hasCompleteQuoteData(
@@ -29,6 +37,7 @@ interface Quote {
   price: number
   dataDate: string | null
   source: string
+  sourceKey: QuoteSourceKey
 }
 
 interface FugleQuote {
@@ -84,15 +93,6 @@ interface FredResponse {
 }
 
 const REQUEST_TIMEOUT = 8_000
-
-const SOURCE_LABELS = {
-  fugle: 'Fugle',
-  finmind: 'FinMind',
-  yahoo: 'Yahoo Finance（yfinance）',
-  twse: '臺灣證交所 OpenAPI',
-  alphaVantage: 'Alpha Vantage',
-  fred: 'FRED',
-} as const
 
 const FRED_SERIES_BY_SYMBOL: Record<string, string> = {
   SP500: 'SP500',
@@ -165,7 +165,8 @@ async function fetchFugle(symbol: string, apiKey: string | undefined): Promise<Q
     return {
       price,
       dataDate: parseDataDate(quote.date) ?? dateFromUnix(Number(quote.lastUpdated) / 1_000_000),
-      source: SOURCE_LABELS.fugle,
+      source: quoteSourceLabel('fugle'),
+      sourceKey: 'fugle',
     }
   } catch {
     return null
@@ -194,7 +195,8 @@ async function fetchFinMind(symbol: string, token: string | undefined): Promise<
     return {
       price,
       dataDate: parseDataDate(row?.date),
-      source: SOURCE_LABELS.finmind,
+      source: quoteSourceLabel('finmind'),
+      sourceKey: 'finmind',
     }
   } catch {
     return null
@@ -240,7 +242,8 @@ async function fetchYahoo(market: Market, symbol: string): Promise<Quote | null>
       return {
         price,
         dataDate: dateFromUnix(result.meta?.regularMarketTime) ?? dateFromUnix(result.timestamp?.[latestIndex]),
-        source: SOURCE_LABELS.yahoo,
+        source: quoteSourceLabel('yahoo'),
+        sourceKey: 'yahoo',
       }
     } catch {
       // Try the next Yahoo listing or the next provider.
@@ -271,7 +274,8 @@ async function fetchTwse(symbol: string, rowsPromise: Promise<TwseRow[]>): Promi
   return {
     price,
     dataDate: parseDataDate(row?.Date),
-    source: SOURCE_LABELS.twse,
+    source: quoteSourceLabel('twse'),
+    sourceKey: 'twse',
   }
 }
 
@@ -295,7 +299,8 @@ async function fetchAlphaVantage(symbol: string, apiKey: string | undefined): Pr
     return {
       price,
       dataDate: parseDataDate(quote?.['07. latest trading day']),
-      source: SOURCE_LABELS.alphaVantage,
+      source: quoteSourceLabel('alphaVantage'),
+      sourceKey: 'alphaVantage',
     }
   } catch {
     return null
@@ -327,7 +332,8 @@ async function fetchFred(symbol: string, apiKey: string | undefined): Promise<Qu
     return {
       price: observation.price,
       dataDate: parseDataDate(observation.date),
-      source: SOURCE_LABELS.fred,
+      source: quoteSourceLabel('fred'),
+      sourceKey: 'fred',
     }
   } catch {
     return null
@@ -337,6 +343,7 @@ async function fetchFred(symbol: string, apiKey: string | undefined): Promise<Qu
 export async function fetchMarketQuotes(
   requests: QuoteRequest[],
   config: QuoteConfig,
+  preferences: Partial<QuoteSourcePreferences> | null = createDefaultQuoteSourcePreferences(),
 ): Promise<MarketQuoteResult[]> {
   // ponytail: one request per symbol keeps fallback order clear; batch providers if rate limits become a real issue.
   let twseRowsPromise: Promise<TwseRow[]> | null = null
@@ -344,9 +351,7 @@ export async function fetchMarketQuotes(
   return Promise.all(requests.map(async ({ market, symbol }) => {
     const key = `${market}:${symbol}`
     let incompleteQuote: Quote | null = null
-    const providers = market === 'TW'
-      ? ['fugle', 'finmind', 'yahoo', 'twse'] as const
-      : ['yahoo', 'alphaVantage', 'fred'] as const
+    const providers = sourceOrderForMarket(market, preferences)
 
     for (const provider of providers) {
       const quote = provider === 'fugle'

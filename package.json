@@ -13,6 +13,8 @@
     "check:export": "node --experimental-strip-types scripts/check-export.ts",
     "check:import": "node --experimental-strip-types scripts/check-import.ts",
     "check:layouts": "node --experimental-strip-types scripts/check-layouts.ts",
+    "check:quote-sources": "node --experimental-strip-types scripts/check-quote-sources.ts",
+    "check:ai-preferences": "node --experimental-strip-types scripts/check-ai-preferences.ts",
     "check:account": "node --experimental-strip-types scripts/check-account.ts",
     "check:journal": "node --experimental-strip-types scripts/check-journal.ts"
   },

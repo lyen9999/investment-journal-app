@@ -14,6 +14,7 @@ interface NewsSummary {
   disclaimer: string
   translatedTitles: string[]
   generatedAt: string
+  format: 'paragraph' | 'bullets'
 }
 
 const props = defineProps<{
@@ -72,9 +73,12 @@ function formatDate(value: string): string {
 
     <details v-if="summary.highlights.length > 0" class="summary-details">
       <summary>看看新聞重點</summary>
-      <ul>
+      <ul v-if="summary.format === 'bullets'">
         <li v-for="highlight in summary.highlights" :key="highlight">{{ highlight }}</li>
       </ul>
+      <div v-else class="summary-paragraphs">
+        <p v-for="highlight in summary.highlights" :key="highlight">{{ highlight }}</p>
+      </div>
     </details>
 
     <div v-if="articles.length > 0" class="news-list">
@@ -106,6 +110,19 @@ function formatDate(value: string): string {
 
 .news-placeholder {
   color: var(--muted);
+}
+
+.summary-paragraphs {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.summary-paragraphs p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .news-actions {
