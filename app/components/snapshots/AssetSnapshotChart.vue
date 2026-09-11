@@ -127,7 +127,7 @@ function formatDateTime(value: string): string {
         class="snapshot-line"
         viewBox="0 0 320 140"
         role="img"
-        :aria-label="`最近 ${displaySnapshots.length} 天總資產變化`"
+        :aria-label="`${firstSnapshot?.snapshotDate} 至 ${latestSnapshot.snapshotDate}，共 ${displaySnapshots.length} 筆總資產紀錄`"
       >
         <line x1="12" y1="128" x2="308" y2="128" class="snapshot-axis"></line>
         <polyline :points="chartPoints" class="snapshot-path"></polyline>

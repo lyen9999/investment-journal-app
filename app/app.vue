@@ -2,12 +2,16 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, shallowRef, watch } from 'vue'
 import type { User } from '@supabase/supabase-js'
 import AccountPanel from './components/account/AccountPanel.vue'
+import DataExportPanel from './components/account/DataExportPanel.vue'
+import DataImportPanel from './components/account/DataImportPanel.vue'
 import AdminPanel from './components/admin/AdminPanel.vue'
 import GoalForm from './components/goals/GoalForm.vue'
 import GoalList from './components/goals/GoalList.vue'
+import LayoutEditor from './components/layout/LayoutEditor.vue'
 import NewsDigest from './components/NewsDigest.vue'
 import MarketBackground from './components/market/MarketBackground.vue'
 import AssetSnapshotChart from './components/snapshots/AssetSnapshotChart.vue'
+import SnapshotRangeForm from './components/snapshots/SnapshotRangeForm.vue'
 import InitialPortfolioForm from './components/transactions/InitialPortfolioForm.vue'
 import TradeForm from './components/transactions/TradeForm.vue'
 import TransactionList from './components/transactions/TransactionList.vue'
@@ -27,7 +31,7 @@ import {
 } from './utils/portfolio'
 import { useInvestmentSupabase } from './utils/supabase'
 import { normalizeGoalDraft, parseGoalRow } from './utils/goals'
-import { parseAssetSnapshotRow } from './utils/asset-snapshots'
+import { parseAssetSnapshotRow, snapshotDateRange, type SnapshotDateRange } from './utils/asset-snapshots'
 import { parseExchangeRateData, type ExchangeRateData } from './utils/exchange-rate'
 import {
   AI_STALE_AFTER_MS,
@@ -39,6 +43,23 @@ import {
 } from './utils/data-freshness'
 import { selectQuoteSources } from './utils/market-sources'
 import { useMarketBackground } from './composables/useMarketBackground'
+import {
+  cloneLayoutConfig,
+  createDefaultLayouts,
+  layoutStorageKey,
+  legacyLayoutStorageKey,
+  moveLayoutModule,
+  normalizeLayoutName,
+  normalizeLayoutConfig,
+  parseSavedLayoutRow,
+  setLayoutVisibility,
+  setLayoutWidth,
+  type LayoutConfig,
+  type LayoutModuleKey,
+  type LayoutPreset,
+  type LayoutWidth,
+  type SavedLayout,
+} from './utils/layouts'
 import {
   evaluateWatchCondition,
   normalizeWatchConditionDraft,
@@ -358,12 +379,14 @@ const newsFetchedAt = shallowRef('')
 const assetSnapshots = shallowRef<AssetSnapshot[]>([])
 const snapshotLoading = shallowRef(false)
 const snapshotError = shallowRef('')
+const snapshotRange = shallowRef(snapshotDateRange(30))
+let snapshotRequestId = 0
 const journalForm = reactive({
   entryDate: '',
   content: '',
 })
 
-type ModuleKey = 'summary' | 'news' | 'portfolio' | 'goals' | 'snapshots' | 'transactions' | 'notes' | 'attention' | 'market'
+type ModuleKey = LayoutModuleKey
 type RouteSection = 'today' | ModuleKey | 'account' | 'admin'
 
 const route = useRoute()
@@ -394,44 +417,276 @@ const pageKicker = computed(() => routeSection.value === 'today'
   ? todayLabel.value
   : `投資日誌・${routePageMeta.value.kicker}`)
 
-const defaultModuleOrder: ModuleKey[] = [
-  'summary',
-  'news',
-  'portfolio',
-  'goals',
-  'snapshots',
-  'transactions',
-  'notes',
-  'attention',
-  'market',
-]
-const moduleOrder = shallowRef<ModuleKey[]>([...defaultModuleOrder])
+type LayoutOption = LayoutPreset | SavedLayout
+const defaultLayouts = createDefaultLayouts()
+const layoutCatalog = shallowRef<LayoutOption[]>(defaultLayouts)
+const activeLayoutId = shallowRef(defaultLayouts[0].id)
+const activeLayoutConfig = shallowRef<LayoutConfig>(cloneLayoutConfig(defaultLayouts[0].config))
+const layoutLoading = shallowRef(false)
+const layoutSaving = shallowRef(false)
+const layoutPersistence = shallowRef<'local' | 'cloud'>('local')
+const layoutMessage = shallowRef('')
+const layoutError = shallowRef('')
 const isLayoutEditing = shallowRef(false)
 const draggedModule = shallowRef<ModuleKey | null>(null)
 const dropTargetModule = shallowRef<ModuleKey | null>(null)
-const layoutStorageKey = 'investment-journal-module-order'
 let scrollTriggerCleanup: (() => void) | null = null
 let scrollTriggerRefresh: (() => void) | null = null
 let parallaxPanel: HTMLElement | null = null
 
+const selectedLayout = computed(() => layoutCatalog.value.find((layout) => layout.id === activeLayoutId.value) ?? null)
+const layoutDirty = computed(() => !selectedLayout.value || JSON.stringify(activeLayoutConfig.value) !== JSON.stringify(selectedLayout.value.config))
+const layoutStorageLabel = computed(() => layoutPersistence.value === 'cloud' ? '登入後・雲端保存' : '目前裝置保存')
+
 function moduleOrderIndex(key: ModuleKey): number {
-  const index = moduleOrder.value.indexOf(key)
-  return index === -1 ? defaultModuleOrder.indexOf(key) : index
+  const index = activeLayoutConfig.value.order.indexOf(key)
+  return index === -1 ? 0 : index
 }
 
-function loadModuleOrder(): void {
-  try {
-    const stored = JSON.parse(window.localStorage.getItem(layoutStorageKey) ?? 'null')
-    if (Array.isArray(stored) && stored.length === defaultModuleOrder.length && new Set(stored).size === defaultModuleOrder.length && defaultModuleOrder.every((key) => stored.includes(key))) {
-      moduleOrder.value = stored as ModuleKey[]
-    }
-  } catch {
-    // Ignore malformed local layout data and use the default order.
+function moduleStyle(key: ModuleKey): { order: number; gridColumn: string } {
+  return {
+    order: moduleOrderIndex(key),
+    gridColumn: activeLayoutConfig.value.widths[key] === 'half' ? 'span 6' : '1 / -1',
   }
 }
 
-function persistModuleOrder(): void {
-  window.localStorage.setItem(layoutStorageKey, JSON.stringify(moduleOrder.value))
+function shouldRenderModule(key: ModuleKey): boolean {
+  return routeSection.value === 'today'
+    ? activeLayoutConfig.value.visible.includes(key)
+    : routeSection.value === key
+}
+
+function localLayoutStorageKey(userId: string | null): string {
+  return userId ? `${layoutStorageKey}:${userId}` : layoutStorageKey
+}
+
+interface LocalLayoutState {
+  activeLayoutId?: string
+  draft?: unknown
+  saved?: unknown[]
+}
+
+function readLocalLayoutState(userId: string | null): { saved: SavedLayout[]; activeId: string; draft: LayoutConfig | null } {
+  try {
+    const raw = JSON.parse(window.localStorage.getItem(localLayoutStorageKey(userId)) ?? 'null') as LocalLayoutState | null
+    const saved = Array.isArray(raw?.saved)
+      ? raw.saved.map(parseSavedLayoutRow).filter((layout): layout is SavedLayout => Boolean(layout))
+      : []
+    const catalog = [...defaultLayouts, ...saved]
+    const activeId = typeof raw?.activeLayoutId === 'string' && catalog.some((layout) => layout.id === raw.activeLayoutId)
+      ? raw.activeLayoutId
+      : defaultLayouts[0].id
+    let draft = normalizeLayoutConfig(raw?.draft)
+
+    if (!raw?.draft) {
+      const legacyOrder = JSON.parse(window.localStorage.getItem(legacyLayoutStorageKey) ?? 'null')
+      if (Array.isArray(legacyOrder)) draft = normalizeLayoutConfig({ order: legacyOrder, visible: defaultLayouts[0].config.visible, widths: defaultLayouts[0].config.widths })
+    }
+
+    return { saved, activeId, draft }
+  } catch {
+    return { saved: [], activeId: defaultLayouts[0].id, draft: null }
+  }
+}
+
+function persistLocalLayoutState(userId: string | null): void {
+  try {
+    const saved = layoutCatalog.value.filter((layout): layout is SavedLayout => layout.kind === 'saved')
+    window.localStorage.setItem(localLayoutStorageKey(userId), JSON.stringify({
+      activeLayoutId: activeLayoutId.value,
+      draft: activeLayoutConfig.value,
+      saved,
+    }))
+  } catch {
+    // Ignore unavailable local storage and keep the current layout in memory.
+  }
+}
+
+function applyLayout(layout: LayoutOption, draft: LayoutConfig | null = null): void {
+  activeLayoutId.value = layout.id
+  activeLayoutConfig.value = cloneLayoutConfig(draft ?? layout.config)
+  persistLocalLayoutState(currentUser.value?.id ?? null)
+  void nextTick().then(() => scrollTriggerRefresh?.())
+}
+
+function loadLocalLayouts(userId: string | null): void {
+  const local = readLocalLayoutState(userId)
+  layoutCatalog.value = [...defaultLayouts, ...local.saved]
+  const selected = layoutCatalog.value.find((layout) => layout.id === local.activeId) ?? defaultLayouts[0]
+  activeLayoutId.value = selected.id
+  activeLayoutConfig.value = cloneLayoutConfig(local.draft ?? selected.config)
+  layoutPersistence.value = 'local'
+}
+
+async function loadCloudLayouts(userId: string): Promise<void> {
+  if (!supabase) {
+    loadLocalLayouts(userId)
+    return
+  }
+
+  layoutLoading.value = true
+  layoutError.value = ''
+  try {
+    const { data, error } = await supabase
+      .from('user_layouts')
+      .select('id, name, layout, updated_at')
+      .eq('user_id', userId)
+      .order('updated_at', { ascending: false })
+    if (error) throw error
+    const saved = (data ?? []).map(parseSavedLayoutRow).filter((layout): layout is SavedLayout => Boolean(layout))
+    layoutCatalog.value = [...defaultLayouts, ...saved]
+    const local = readLocalLayoutState(userId)
+    const selected = layoutCatalog.value.find((layout) => layout.id === local.activeId) ?? defaultLayouts[0]
+    activeLayoutId.value = selected.id
+    activeLayoutConfig.value = cloneLayoutConfig(selected.config)
+    layoutPersistence.value = 'cloud'
+  } catch {
+    layoutError.value = '雲端版面目前讀不到，先使用這台裝置的保存內容。'
+    loadLocalLayouts(userId)
+  } finally {
+    layoutLoading.value = false
+  }
+}
+
+function handleLayoutSelect(id: string): void {
+  const target = layoutCatalog.value.find((layout) => layout.id === id)
+  if (!target) return
+  if (layoutDirty.value && !window.confirm('目前有尚未保存的版面調整，要切換嗎？')) return
+  layoutMessage.value = ''
+  layoutError.value = ''
+  applyLayout(target)
+}
+
+function handleLayoutToggle(key: ModuleKey, visible: boolean): void {
+  updateActiveLayout(setLayoutVisibility(activeLayoutConfig.value, key, visible))
+  layoutMessage.value = ''
+}
+
+function handleLayoutMove(key: ModuleKey, offset: number): void {
+  updateActiveLayout(moveLayoutModule(activeLayoutConfig.value, key, offset))
+  layoutMessage.value = ''
+}
+
+function handleLayoutWidth(key: ModuleKey, width: LayoutWidth): void {
+  updateActiveLayout(setLayoutWidth(activeLayoutConfig.value, key, width))
+  layoutMessage.value = ''
+}
+
+function createLocalLayoutId(): string {
+  return `local-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`
+}
+
+async function saveLayoutRecord(name: string, id: string | null = null): Promise<SavedLayout> {
+  const normalizedName = normalizeLayoutName(name)
+  const config = cloneLayoutConfig(activeLayoutConfig.value)
+  const now = new Date().toISOString()
+  const duplicateLocalName = layoutCatalog.value.some((layout) => layout.kind === 'saved' && layout.name === normalizedName && layout.id !== id)
+  if (layoutPersistence.value === 'local' && duplicateLocalName) throw new Error('版面名稱已存在。')
+
+  if (layoutPersistence.value === 'cloud' && supabase && currentUser.value) {
+    const request = id
+      ? supabase
+          .from('user_layouts')
+          .update({ name: normalizedName, layout: config, updated_at: now })
+          .eq('id', id)
+          .eq('user_id', currentUser.value.id)
+      : supabase
+          .from('user_layouts')
+          .insert({ user_id: currentUser.value.id, name: normalizedName, layout: config })
+    const { data, error } = await request.select('id, name, layout, updated_at').single()
+    if (error) throw error
+    const saved = parseSavedLayoutRow(data)
+    if (!saved) throw new Error('版面資料格式無效。')
+    return saved
+  }
+
+  return {
+    id: id ?? createLocalLayoutId(),
+    name: normalizedName,
+    description: '我的保存版面',
+    kind: 'saved',
+    config,
+    updatedAt: now,
+  }
+}
+
+function commitSavedLayout(saved: SavedLayout, message: string): void {
+  const savedLayouts = layoutCatalog.value.filter((layout): layout is SavedLayout => layout.kind === 'saved')
+  const nextSaved = savedLayouts.some((layout) => layout.id === saved.id)
+    ? savedLayouts.map((layout) => layout.id === saved.id ? saved : layout)
+    : [saved, ...savedLayouts]
+  layoutCatalog.value = [...defaultLayouts, ...nextSaved]
+  applyLayout(saved)
+  layoutMessage.value = message
+  layoutError.value = ''
+}
+
+async function handleSaveLayout(name: string): Promise<void> {
+  await runLayoutSave(async () => commitSavedLayout(await saveLayoutRecord(name), '新版面已保存。'))
+}
+
+async function handleDuplicateLayout(name: string): Promise<void> {
+  await runLayoutSave(async () => commitSavedLayout(await saveLayoutRecord(name), '版面副本已保存。'))
+}
+
+async function handleSaveCurrentLayout(name: string): Promise<void> {
+  if (selectedLayout.value?.kind !== 'saved') return
+  await runLayoutSave(async () => commitSavedLayout(await saveLayoutRecord(name, selectedLayout.value!.id), '版面調整已保存。'))
+}
+
+async function handleRenameLayout(name: string): Promise<void> {
+  if (selectedLayout.value?.kind !== 'saved') return
+  await runLayoutSave(async () => commitSavedLayout(await saveLayoutRecord(name, selectedLayout.value!.id), '版面名稱已更新。'))
+}
+
+async function runLayoutSave(action: () => Promise<void>): Promise<void> {
+  layoutSaving.value = true
+  layoutMessage.value = ''
+  layoutError.value = ''
+  try {
+    await action()
+  } catch {
+    layoutError.value = '版面目前保存不了，請確認名稱沒有重複並稍後再試。'
+  } finally {
+    layoutSaving.value = false
+  }
+}
+
+async function handleDeleteLayout(): Promise<void> {
+  const target = selectedLayout.value
+  if (!target || target.kind !== 'saved') return
+
+  layoutSaving.value = true
+  layoutMessage.value = ''
+  layoutError.value = ''
+  try {
+    if (layoutPersistence.value === 'cloud' && supabase && currentUser.value) {
+      const { error } = await supabase
+        .from('user_layouts')
+        .delete()
+        .eq('id', target.id)
+        .eq('user_id', currentUser.value.id)
+      if (error) throw error
+    }
+    layoutCatalog.value = layoutCatalog.value.filter((layout) => layout.id !== target.id)
+    const overview = layoutCatalog.value.find((layout) => layout.id === 'overview') ?? defaultLayouts[0]
+    applyLayout(overview)
+    layoutMessage.value = '版面已刪除，投資資料沒有受到影響。'
+  } catch {
+    layoutError.value = '版面目前刪除不了，請稍後再試。'
+  } finally {
+    layoutSaving.value = false
+  }
+}
+
+function restoreDefaultLayout(): void {
+  handleLayoutSelect('overview')
+}
+
+function updateActiveLayout(config: LayoutConfig): void {
+  activeLayoutConfig.value = cloneLayoutConfig(config)
+  persistLocalLayoutState(currentUser.value?.id ?? null)
+  void nextTick().then(() => scrollTriggerRefresh?.())
 }
 
 function toggleLayoutEditing(): void {
@@ -441,12 +696,6 @@ function toggleLayoutEditing(): void {
     dropTargetModule.value = null
     resetDashboardPointer()
   }
-}
-
-function resetModuleOrder(): void {
-  moduleOrder.value = [...defaultModuleOrder]
-  persistModuleOrder()
-  void nextTick().then(() => scrollTriggerRefresh?.())
 }
 
 function handleModuleDragStart(key: ModuleKey, event: DragEvent): void {
@@ -470,29 +719,16 @@ function handleModuleDrop(key: ModuleKey, event: DragEvent): void {
   const source = draggedModule.value
   if (!isLayoutEditing.value || !source || source === key) return
 
-  const nextOrder = [...moduleOrder.value]
-  const sourceIndex = nextOrder.indexOf(source)
-  const targetIndex = nextOrder.indexOf(key)
-  const [moved] = nextOrder.splice(sourceIndex, 1)
-  if (moved) nextOrder.splice(targetIndex, 0, moved)
-  moduleOrder.value = nextOrder
-  persistModuleOrder()
+  const sourceIndex = activeLayoutConfig.value.order.indexOf(source)
+  const targetIndex = activeLayoutConfig.value.order.indexOf(key)
+  updateActiveLayout(moveLayoutModule(activeLayoutConfig.value, source, targetIndex - sourceIndex))
   draggedModule.value = null
   dropTargetModule.value = null
   void nextTick().then(() => scrollTriggerRefresh?.())
 }
 
 function moveModule(key: ModuleKey, offset: number): void {
-  const currentIndex = moduleOrder.value.indexOf(key)
-  const targetIndex = Math.max(0, Math.min(moduleOrder.value.length - 1, currentIndex + offset))
-  if (currentIndex === targetIndex) return
-
-  const nextOrder = [...moduleOrder.value]
-  const [moved] = nextOrder.splice(currentIndex, 1)
-  if (moved) nextOrder.splice(targetIndex, 0, moved)
-  moduleOrder.value = nextOrder
-  persistModuleOrder()
-  void nextTick().then(() => scrollTriggerRefresh?.())
+  updateActiveLayout(moveLayoutModule(activeLayoutConfig.value, key, offset))
 }
 
 function handleModuleKeydown(key: ModuleKey, event: KeyboardEvent): void {
@@ -970,6 +1206,8 @@ function resetPreviewState(): void {
   newsError.value = ''
   newsFetchedAt.value = ''
   assetSnapshots.value = []
+  snapshotRequestId += 1
+  snapshotRange.value = snapshotDateRange(30)
   snapshotLoading.value = false
   snapshotError.value = ''
 }
@@ -1325,26 +1563,42 @@ async function loadNewsSummary(): Promise<void> {
 }
 
 async function loadAssetSnapshots(userId: string): Promise<void> {
-  if (!supabase) return
+  if (!supabase || currentUser.value?.id !== userId) return
 
+  const requestId = ++snapshotRequestId
+  const range = snapshotRange.value
+  const isCurrent = () => requestId === snapshotRequestId && currentUser.value?.id === userId
   snapshotLoading.value = true
   snapshotError.value = ''
 
   try {
-    const { data, error } = await supabase
-      .from('daily_asset_snapshots')
-      .select('id, snapshot_date, base_currency, usd_to_twd, exchange_rate_date, exchange_rate_source, total_value, total_unrealized_pnl, stock_value, cash_value, source, created_at')
-      .eq('user_id', userId)
-      .order('snapshot_date', { ascending: false })
-      .limit(30)
-
-    if (error) throw error
-    assetSnapshots.value = (data ?? []).map(parseAssetSnapshotRow)
+    const snapshots: AssetSnapshot[] = []
+    while (isCurrent()) {
+      const { data, error, count } = await supabase
+        .from('daily_asset_snapshots')
+        .select('id, snapshot_date, base_currency, usd_to_twd, exchange_rate_date, exchange_rate_source, total_value, total_unrealized_pnl, stock_value, cash_value, source, created_at', { count: 'exact' })
+        .eq('user_id', userId)
+        .gte('snapshot_date', range.start)
+        .lte('snapshot_date', range.end)
+        .order('snapshot_date', { ascending: false })
+        .order('id', { ascending: false })
+        .range(snapshots.length, snapshots.length + 499)
+      if (!isCurrent()) return
+      if (error) throw error
+      snapshots.push(...(data ?? []).map(parseAssetSnapshotRow))
+      if (!data?.length || (count !== null && snapshots.length >= count)) break
+    }
+    if (isCurrent()) assetSnapshots.value = snapshots
   } catch (error) {
-    snapshotError.value = error instanceof Error ? error.message : '每日資產快照目前讀不到'
+    if (isCurrent()) snapshotError.value = error instanceof Error ? error.message : '每日資產快照目前讀不到'
   } finally {
-    snapshotLoading.value = false
+    if (isCurrent()) snapshotLoading.value = false
   }
+}
+
+async function changeSnapshotRange(range: SnapshotDateRange): Promise<void> {
+  snapshotRange.value = snapshotDateRange('custom', range.start, range.end)
+  if (currentUser.value) await loadAssetSnapshots(currentUser.value.id)
 }
 
 async function captureDailyAssetSnapshot(): Promise<void> {
@@ -1426,7 +1680,16 @@ async function loadAccountProfile(): Promise<boolean> {
 }
 
 async function handleAuthenticatedSession(userId: string): Promise<void> {
-  if (await loadAccountProfile()) await loadCloudPortfolio(userId)
+  if (await loadAccountProfile()) {
+    await loadCloudLayouts(userId)
+    await loadCloudPortfolio(userId)
+  } else {
+    loadLocalLayouts(null)
+  }
+}
+
+async function handleDataImported(): Promise<void> {
+  if (currentUser.value) await handleAuthenticatedSession(currentUser.value.id)
 }
 
 async function loadCloudPortfolio(userId: string): Promise<void> {
@@ -2315,7 +2578,7 @@ let authSubscription: { unsubscribe: () => void } | null = null
 
 onMounted(async () => {
   journalForm.entryDate = todayInTaipei()
-  loadModuleOrder()
+  loadLocalLayouts(null)
   await nextTick()
   void setupScrollTrigger()
   await loadExchangeRate()
@@ -2331,6 +2594,7 @@ onMounted(async () => {
     if (event === 'SIGNED_OUT') {
       accountProfile.value = null
       resetPreviewState()
+      loadLocalLayouts(null)
       void loadExchangeRate()
       void loadNewsSummary()
       return
@@ -2408,7 +2672,7 @@ onUnmounted(() => {
           <span>{{ routePageMeta.kicker }}</span>
           <strong>{{ todayShortLabel }} · 台北時間</strong>
           <UiButton
-            v-if="routeSection !== 'account' && routeSection !== 'admin'"
+            v-if="routeSection === 'today'"
             variant="outline"
             size="sm"
             class="layout-edit-button"
@@ -2445,10 +2709,28 @@ onUnmounted(() => {
         </UiButton>
       </section>
 
-      <div v-if="isLayoutEditing" class="layout-editor-bar" role="status">
-        <span>拖曳區塊，或先聚焦後用 ↑／↓ 移動；順序只會儲存在這台裝置。</span>
-        <button type="button" @click="resetModuleOrder">回到預設順序</button>
-      </div>
+      <LayoutEditor
+        v-if="routeSection === 'today' && isLayoutEditing"
+        :layouts="layoutCatalog"
+        :active-layout-id="activeLayoutId"
+        :config="activeLayoutConfig"
+        :dirty="layoutDirty"
+        :loading="layoutLoading"
+        :saving="layoutSaving"
+        :storage-label="layoutStorageLabel"
+        :message="layoutMessage"
+        :error="layoutError"
+        @select="handleLayoutSelect"
+        @toggle="handleLayoutToggle"
+        @move="handleLayoutMove"
+        @width="handleLayoutWidth"
+        @save="handleSaveLayout"
+        @save-current="handleSaveCurrentLayout"
+        @duplicate="handleDuplicateLayout"
+        @rename="handleRenameLayout"
+        @delete="handleDeleteLayout"
+        @restore="restoreDefaultLayout"
+      />
 
       <Transition name="page-turn" mode="out-in">
       <div
@@ -2462,18 +2744,31 @@ onUnmounted(() => {
           v-if="routeSection === 'account'"
           @deleted="signOut"
         />
+        <DataExportPanel
+          v-if="routeSection === 'account'"
+          :client="supabase"
+          :user-id="currentUser?.id ?? null"
+          :enabled="Boolean(currentUser && accountProfile?.status === 'active')"
+        />
+        <DataImportPanel
+          v-if="routeSection === 'account'"
+          :client="supabase"
+          :user-id="currentUser?.id ?? null"
+          :enabled="Boolean(currentUser && accountProfile?.status === 'active')"
+          @imported="handleDataImported"
+        />
         <AdminPanel
           v-if="routeSection === 'admin'"
           :current-user-id="currentUser?.id ?? null"
         />
         <UiCard
           as="section"
-          v-if="routeSection === 'today'"
+          v-if="shouldRenderModule('summary')"
           class="module summary"
           data-module-key="summary"
           data-scroll-panel
           :class="{ 'module-dragging': draggedModule === 'summary', 'module-drop-target': dropTargetModule === 'summary' }"
-          :style="{ order: moduleOrderIndex('summary') }"
+          :style="moduleStyle('summary')"
           :draggable="isLayoutEditing"
           :tabindex="isLayoutEditing ? 0 : -1"
           :aria-grabbed="draggedModule === 'summary'"
@@ -2527,11 +2822,11 @@ onUnmounted(() => {
         </UiCard>
 
         <NewsDigest
-          v-if="routeSection === 'news'"
+          v-if="shouldRenderModule('news')"
           data-scroll-panel
           data-module-key="news"
           :class="{ 'module-dragging': draggedModule === 'news', 'module-drop-target': dropTargetModule === 'news' }"
-          :style="{ order: moduleOrderIndex('news') }"
+          :style="moduleStyle('news')"
           :draggable="isLayoutEditing"
           :tabindex="isLayoutEditing ? 0 : -1"
           :aria-grabbed="draggedModule === 'news'"
@@ -2552,13 +2847,13 @@ onUnmounted(() => {
 
         <div class="two-column">
           <section
-            v-if="routeSection === 'today' || routeSection === 'portfolio'"
+            v-if="shouldRenderModule('portfolio')"
             id="portfolio"
             class="module portfolio-polaroid"
             data-module-key="portfolio"
             data-scroll-panel
             :class="{ 'module-dragging': draggedModule === 'portfolio', 'module-drop-target': dropTargetModule === 'portfolio' }"
-            :style="{ order: moduleOrderIndex('portfolio') }"
+            :style="moduleStyle('portfolio')"
             :draggable="isLayoutEditing"
             :tabindex="isLayoutEditing ? 0 : -1"
             :aria-grabbed="draggedModule === 'portfolio'"
@@ -2705,13 +3000,13 @@ onUnmounted(() => {
           </section>
 
           <section
-            v-if="routeSection === 'goals'"
+          v-if="shouldRenderModule('goals')"
             id="goals"
             class="module goal"
             data-module-key="goals"
             data-scroll-panel
             :class="{ 'module-dragging': draggedModule === 'goals', 'module-drop-target': dropTargetModule === 'goals' }"
-            :style="{ order: moduleOrderIndex('goals') }"
+            :style="moduleStyle('goals')"
             :draggable="isLayoutEditing"
             :tabindex="isLayoutEditing ? 0 : -1"
             :aria-grabbed="draggedModule === 'goals'"
@@ -2763,13 +3058,13 @@ onUnmounted(() => {
         </div>
 
         <section
-          v-if="routeSection === 'snapshots'"
+          v-if="shouldRenderModule('snapshots')"
           id="snapshots"
           class="module snapshot-module"
           data-module-key="snapshots"
           data-scroll-panel
           :class="{ 'module-dragging': draggedModule === 'snapshots', 'module-drop-target': dropTargetModule === 'snapshots' }"
-          :style="{ order: moduleOrderIndex('snapshots') }"
+          :style="moduleStyle('snapshots')"
           :draggable="isLayoutEditing"
           :tabindex="isLayoutEditing ? 0 : -1"
           :aria-grabbed="draggedModule === 'snapshots'"
@@ -2789,22 +3084,25 @@ onUnmounted(() => {
                 <h2 id="snapshots-title">每日資產快照</h2>
               </div>
             </div>
-            <span class="tag">近 30 天</span>
+            <span class="tag">依日期查看</span>
           </div>
+          <SnapshotRangeForm :key="currentUser?.id ?? 'guest'" :range="snapshotRange" :disabled="snapshotLoading || !currentUser" @apply="changeSnapshotRange" />
+          <p class="footnote">查詢期間：{{ snapshotRange.start }} ～ {{ snapshotRange.end }}（含起訖日）。只顯示實際有紀錄的日期，不補值。</p>
           <p v-if="snapshotLoading" class="data-status" role="status">正在載入資產快照…</p>
-          <AssetSnapshotChart v-else :snapshots="assetSnapshots" :display-currency="displayCurrency" />
+          <AssetSnapshotChart v-else-if="!snapshotError && assetSnapshots.length" :snapshots="assetSnapshots" :display-currency="displayCurrency" />
+          <p v-else-if="!snapshotError" class="data-status" role="status">{{ currentUser ? '這段期間沒有資產快照，可以換個日期範圍查看。' : '登入後就能查看自己的資產快照。' }}</p>
           <p v-if="snapshotError" class="form-message form-message-error" role="alert">{{ snapshotError }}</p>
           <p class="footnote">登入並更新行情後，每天會留下一筆 TWD 基準值和當日匯率；切換顯示幣別不會改寫歷史資料。</p>
         </section>
 
         <section
-          v-if="routeSection === 'transactions'"
+          v-if="shouldRenderModule('transactions')"
           id="transactions"
           class="module transaction-empty"
           data-module-key="transactions"
           data-scroll-panel
           :class="{ 'module-dragging': draggedModule === 'transactions', 'module-drop-target': dropTargetModule === 'transactions' }"
-          :style="{ order: moduleOrderIndex('transactions') }"
+          :style="moduleStyle('transactions')"
           :draggable="isLayoutEditing"
           :tabindex="isLayoutEditing ? 0 : -1"
           :aria-grabbed="draggedModule === 'transactions'"
@@ -2871,13 +3169,13 @@ onUnmounted(() => {
         </section>
 
         <section
-          v-if="routeSection === 'today' || routeSection === 'notes'"
+          v-if="shouldRenderModule('notes')"
           id="notes"
           class="module journal-module"
           data-module-key="notes"
           data-scroll-panel
           :class="{ 'module-dragging': draggedModule === 'notes', 'module-drop-target': dropTargetModule === 'notes' }"
-          :style="{ order: moduleOrderIndex('notes') }"
+          :style="moduleStyle('notes')"
           :draggable="isLayoutEditing"
           :tabindex="isLayoutEditing ? 0 : -1"
           :aria-grabbed="draggedModule === 'notes'"
@@ -2962,13 +3260,13 @@ onUnmounted(() => {
 
         <div class="lower-grid">
           <section
-            v-if="routeSection === 'attention'"
+            v-if="shouldRenderModule('attention')"
             id="attention"
             class="module"
             data-module-key="attention"
             data-scroll-panel
             :class="{ 'module-dragging': draggedModule === 'attention', 'module-drop-target': dropTargetModule === 'attention' }"
-            :style="{ order: moduleOrderIndex('attention') }"
+            :style="moduleStyle('attention')"
             :draggable="isLayoutEditing"
             :tabindex="isLayoutEditing ? 0 : -1"
             :aria-grabbed="draggedModule === 'attention'"
@@ -3021,12 +3319,12 @@ onUnmounted(() => {
           </section>
 
           <section
-            v-if="routeSection === 'market'"
+            v-if="shouldRenderModule('market')"
             class="module"
             data-module-key="market"
             data-scroll-panel
             :class="{ 'module-dragging': draggedModule === 'market', 'module-drop-target': dropTargetModule === 'market' }"
-            :style="{ order: moduleOrderIndex('market') }"
+            :style="moduleStyle('market')"
             :draggable="isLayoutEditing"
             :tabindex="isLayoutEditing ? 0 : -1"
             :aria-grabbed="draggedModule === 'market'"
@@ -6690,6 +6988,31 @@ onUnmounted(() => {
       .portfolio-polaroid .holding,
       .portfolio-polaroid .cash-detail {
         transform: none !important;
+      }
+    }
+
+    /* Layout preferences use the same flat grid as the homepage modules. */
+    .dashboard:not(.is-route-page) {
+      grid-template-areas: none;
+      grid-auto-flow: row;
+    }
+
+    .dashboard:not(.is-route-page) [data-module-key] {
+      grid-area: auto !important;
+      min-width: 0;
+    }
+
+    .dashboard.is-route-page [data-module-key] {
+      grid-column: 1 / -1 !important;
+    }
+
+    @media (max-width: 900px) {
+      .dashboard:not(.is-route-page) {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
+      .dashboard:not(.is-route-page) [data-module-key] {
+        grid-column: 1 / -1 !important;
       }
     }
 </style>

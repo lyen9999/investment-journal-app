@@ -1,0 +1,81 @@
+import assert from 'node:assert/strict'
+import { buildExportBundle } from '../app/utils/data-export.ts'
+import { parseImportBackup } from '../app/utils/data-import.ts'
+
+const userId = '00000000-0000-4000-8000-000000000001'
+const now = new Date('2026-09-11T01:00:00.000Z')
+const backup = buildExportBundle({
+  userId,
+  portfolio: {
+    id: '00000000-0000-4000-8000-000000000010',
+    display_currency: 'TWD',
+    state: { holdings: [], cash: { TWD: 500, USD: 0 } },
+    initial_state: { holdings: [], cash: { TWD: 1000, USD: 0 } },
+    ledger_version: 2,
+    initial_version: 1,
+  },
+  trades: [{
+    id: '00000000-0000-4000-8000-000000000011',
+    portfolio_id: '00000000-0000-4000-8000-000000000010',
+    user_id: userId,
+    side: 'buy',
+    market: 'TW',
+    symbol: '2330',
+    quantity: '1',
+    price: '500',
+    currency: 'TWD',
+    occurred_at: '2026-09-10T01:00:00.000Z',
+    created_at: '2026-09-10T01:00:00.000Z',
+    transaction_group_id: '00000000-0000-4000-8000-000000000012',
+    version: 1,
+    status: 'active',
+    previous_version_id: null,
+    voided_at: null,
+    void_reason: null,
+  }],
+  portfolioBaselineVersions: [{
+    id: '00000000-0000-4000-8000-000000000013',
+    portfolio_id: '00000000-0000-4000-8000-000000000010',
+    user_id: userId,
+    version: 1,
+    state: { holdings: [], cash: { TWD: 1000, USD: 0 } },
+    created_at: '2026-09-10T00:00:00.000Z',
+  }],
+  portfolioLedgerSnapshots: [{
+    id: '00000000-0000-4000-8000-000000000014',
+    portfolio_id: '00000000-0000-4000-8000-000000000010',
+    user_id: userId,
+    ledger_version: 2,
+    baseline_version: 1,
+    event_type: 'trade_created',
+    trade_id: '00000000-0000-4000-8000-000000000011',
+    state: { holdings: [{ market: 'TW', symbol: '2330', quantity: 1, averageCost: 500, currency: 'TWD' }], cash: { TWD: 500, USD: 0 } },
+    created_at: '2026-09-10T01:00:00.000Z',
+  }],
+  goals: [],
+  watchConditions: [],
+  dailyAssetSnapshots: [],
+  dailyDataStatus: [],
+  dailyAiConclusions: [],
+  journalEntries: [],
+}, '2026-09-11T01:00:00.000Z')
+
+const parsed = parseImportBackup(backup, userId, now)
+assert.equal(parsed.preview.tradeCount, 1)
+assert.equal(parsed.preview.activeTradeCount, 1)
+assert.equal(parsed.preview.baselineVersionCount, 1)
+assert.equal(parsed.preview.ledgerSnapshotCount, 1)
+
+const wrongOwner = structuredClone(backup)
+wrongOwner.userId = '00000000-0000-4000-8000-000000000002'
+assert.throws(() => parseImportBackup(wrongOwner, userId, now), /不是目前帳號產生/)
+
+const invalidReplay = structuredClone(backup)
+invalidReplay.data.trades[0].side = 'sell'
+assert.throws(() => parseImportBackup(invalidReplay, userId, now), /交易資料無法重算/)
+
+const invalidFormat = structuredClone(backup)
+invalidFormat.format = 'other'
+assert.throws(() => parseImportBackup(invalidFormat, userId, now), /備份格式無法辨識/)
+
+console.log('data import checks: ok')

@@ -9,6 +9,10 @@
     "preview": "nuxt preview",
     "postinstall": "nuxt prepare",
     "check:portfolio": "node --experimental-strip-types scripts/check-portfolio.ts",
+    "check:snapshots": "node --experimental-strip-types scripts/check-snapshot-range.ts",
+    "check:export": "node --experimental-strip-types scripts/check-export.ts",
+    "check:import": "node --experimental-strip-types scripts/check-import.ts",
+    "check:layouts": "node --experimental-strip-types scripts/check-layouts.ts",
     "check:account": "node --experimental-strip-types scripts/check-account.ts",
     "check:journal": "node --experimental-strip-types scripts/check-journal.ts"
   },

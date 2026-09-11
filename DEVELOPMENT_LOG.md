@@ -324,3 +324,17 @@ flowchart LR
 flowchart LR
     P1["8/18–8/21<br/>成果：投組、行情、日誌、AI／新聞<br/>驗證：check／build；live 待驗證"] --> P2["8/25<br/>成果：第一版提交、目標與留意條件<br/>驗證：check／build；Supabase／UI 待驗證"] --> P3["8/27<br/>成果：交易、快照、留意條件評估<br/>驗證：assertions／build；外部與瀏覽器待驗證"] --> P4["8/31<br/>成果：多來源行情、來源標示、限流<br/>驗證：check／build；provider／Supabase／browser 待驗證"]
 ~~~
+
+## 2026-09-10
+### 原始紀錄（自動整理）
+- 完成：提交 d49dd1f，重整投資日誌主頁與各功能元件的介面文案；提交 d8829bd，更新 SVGO 相依套件與 lockfile 的安全修補。
+- 原因：文案提交的詳細原因未記錄；依賴提交訊息標示為安全修補。
+- 結果／證據：最新 HEAD 為 d8829bd，程式與 lockfile 變更已提交；npm run check:portfolio、npm run check:account、npm run check:journal、npm audit --omit=dev --audit-level=high、npm run build 與 git diff --check 均通過，audit 回報 0 vulnerabilities。build 有約 522 KB client chunk 警告；這次寫入後僅 DEVELOPMENT_LOG.md 會是自動回報的未提交修改。
+- 下一步／未解決：在瀏覽器逐頁確認新文案、錯誤訊息與可讀性；確認 GitHub Actions 實際 gate 結果，並持續補做 Supabase、Google Auth、外部 provider 與 AI endpoint 的 live 驗證。
+- AI 協作：本日對話沒有功能需求、文案取捨或使用者修改紀錄；AI 只檢查 commit／diff、執行既有檢查與 build、整理日誌，不把文案或依賴更新直接歸因於使用者能力。
+
+### 每日摘要（AI 生成）
+- 提交介面文案重整，涵蓋主頁、日誌、交易、目標、行情、帳號與管理元件。
+- 更新 SVGO 安全修補；npm audit 回報 0 vulnerabilities。
+- portfolio、account、journal 檢查與 production build 通過，build 僅有約 522 KB chunk 警告。
+- 瀏覽器文案、GitHub CI 與 Supabase／外部服務 live 流程仍待驗證。

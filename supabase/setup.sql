@@ -151,6 +151,45 @@ insert into public.system_settings (id)
 values (true)
 on conflict (id) do nothing;
 
+create table if not exists public.user_layouts (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  name text not null check (char_length(trim(name)) between 1 and 60),
+  layout jsonb not null check (jsonb_typeof(layout) = 'object'),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (user_id, name)
+);
+
+create index if not exists user_layouts_user_updated_idx
+  on public.user_layouts (user_id, updated_at desc);
+
+alter table public.user_layouts enable row level security;
+
+revoke all on table public.user_layouts from anon, authenticated;
+grant select, insert, update, delete on table public.user_layouts to authenticated;
+
+drop policy if exists "Users can read their own layouts" on public.user_layouts;
+create policy "Users can read their own layouts"
+  on public.user_layouts for select to authenticated
+  using ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can create their own layouts" on public.user_layouts;
+create policy "Users can create their own layouts"
+  on public.user_layouts for insert to authenticated
+  with check ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can update their own layouts" on public.user_layouts;
+create policy "Users can update their own layouts"
+  on public.user_layouts for update to authenticated
+  using ((select auth.uid()) = user_id and public.is_active_account())
+  with check ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can delete their own layouts" on public.user_layouts;
+create policy "Users can delete their own layouts"
+  on public.user_layouts for delete to authenticated
+  using ((select auth.uid()) = user_id and public.is_active_account());
+
 create table if not exists public.portfolios (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null unique references auth.users(id) on delete cascade,
@@ -1787,3 +1826,395 @@ drop policy if exists "Users can delete their own journal entries" on public.jou
 create policy "Users can delete their own journal entries"
   on public.journal_entries for delete to authenticated
   using ((select auth.uid()) = user_id and public.is_active_account());
+
+-- Import is intentionally one atomic operation. The client validates the file
+-- for a useful preview; this function repeats the ownership and empty-account
+-- checks at the database boundary and rolls back everything on any error.
+drop function if exists public.import_portfolio_backup(jsonb);
+
+create or replace function public.import_portfolio_backup(p_backup jsonb)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  current_user_id uuid := (select auth.uid());
+  current_portfolio public.portfolios;
+  imported_portfolio_id uuid;
+  backup_portfolio jsonb;
+  imported_initial_state jsonb;
+  imported_state jsonb;
+  imported_display_currency text := 'TWD';
+  imported_initial_version bigint := 0;
+  imported_ledger_version bigint := 0;
+  max_baseline_version bigint := 0;
+  max_ledger_version bigint := 0;
+  row_data record;
+begin
+  if current_user_id is null then
+    raise exception 'Authentication required';
+  end if;
+  if not public.is_active_account() then
+    raise exception 'Account is disabled';
+  end if;
+  if p_backup is null or jsonb_typeof(p_backup) <> 'object' then
+    raise exception '備份格式無效';
+  end if;
+  if p_backup->>'format' <> 'investment-journal-backup'
+    or p_backup->>'version' <> '1'
+    or p_backup->>'userId' <> current_user_id::text then
+    raise exception '備份格式或帳號不符合';
+  end if;
+  if coalesce(jsonb_typeof(p_backup->'data'), '') <> 'object' then
+    raise exception '備份資料格式無效';
+  end if;
+  if coalesce(jsonb_typeof(p_backup->'data'->'trades'), '') <> 'array'
+    or coalesce(jsonb_typeof(p_backup->'data'->'portfolioBaselineVersions'), '') <> 'array'
+    or coalesce(jsonb_typeof(p_backup->'data'->'portfolioLedgerSnapshots'), '') <> 'array'
+    or coalesce(jsonb_typeof(p_backup->'data'->'goals'), '') <> 'array'
+    or coalesce(jsonb_typeof(p_backup->'data'->'watchConditions'), '') <> 'array'
+    or coalesce(jsonb_typeof(p_backup->'data'->'dailyAssetSnapshots'), '') <> 'array'
+    or coalesce(jsonb_typeof(p_backup->'data'->'dailyDataStatus'), '') <> 'array'
+    or coalesce(jsonb_typeof(p_backup->'data'->'dailyAiConclusions'), '') <> 'array'
+    or coalesce(jsonb_typeof(p_backup->'data'->'journalEntries'), '') <> 'array' then
+    raise exception '備份資料清單格式無效';
+  end if;
+
+  backup_portfolio := p_backup->'data'->'portfolio';
+  if backup_portfolio is not null and jsonb_typeof(backup_portfolio) = 'null' then
+    backup_portfolio := null;
+  end if;
+  if backup_portfolio is not null and jsonb_typeof(backup_portfolio) <> 'object' then
+    raise exception '投資組合資料格式無效';
+  end if;
+
+  -- Serialize imports for this account and lock the optional blank portfolio.
+  perform 1
+  from public.account_profiles
+  where user_id = current_user_id
+  for update;
+
+  select * into current_portfolio
+  from public.portfolios
+  where user_id = current_user_id
+  for update;
+
+  if found then
+    if current_portfolio.initial_state is not null
+      or current_portfolio.initial_version <> 0
+      or current_portfolio.ledger_version <> 0
+      or exists (select 1 from public.trades where portfolio_id = current_portfolio.id)
+      or exists (select 1 from public.portfolio_baseline_versions where portfolio_id = current_portfolio.id)
+      or exists (select 1 from public.portfolio_ledger_snapshots where portfolio_id = current_portfolio.id) then
+      raise exception '目前投資組合不是空白，匯入不會合併或覆蓋';
+    end if;
+    imported_portfolio_id := current_portfolio.id;
+  end if;
+
+  if exists (select 1 from public.goals where user_id = current_user_id)
+    or exists (select 1 from public.watch_conditions where user_id = current_user_id)
+    or exists (select 1 from public.daily_asset_snapshots where user_id = current_user_id)
+    or exists (select 1 from public.daily_data_status where user_id = current_user_id)
+    or exists (select 1 from public.daily_ai_conclusions where user_id = current_user_id)
+    or exists (select 1 from public.journal_entries where user_id = current_user_id)
+    or exists (select 1 from public.trades where user_id = current_user_id)
+    or exists (select 1 from public.portfolio_baseline_versions where user_id = current_user_id)
+    or exists (select 1 from public.portfolio_ledger_snapshots where user_id = current_user_id) then
+    raise exception '帳號已有個人資料，匯入不會合併或覆蓋';
+  end if;
+
+  if backup_portfolio is null
+    and (jsonb_array_length(p_backup->'data'->'trades') > 0
+      or jsonb_array_length(p_backup->'data'->'portfolioBaselineVersions') > 0
+      or jsonb_array_length(p_backup->'data'->'portfolioLedgerSnapshots') > 0) then
+    raise exception '沒有投資組合時不能匯入投組資料';
+  end if;
+
+  if backup_portfolio is not null then
+    imported_display_currency := coalesce(backup_portfolio->>'display_currency', 'TWD');
+    if imported_display_currency not in ('TWD', 'USD') then
+      raise exception '投資組合顯示幣別無效';
+    end if;
+    if backup_portfolio ? 'initial_state'
+      and jsonb_typeof(backup_portfolio->'initial_state') = 'object' then
+      imported_initial_state := backup_portfolio->'initial_state';
+      perform private.validate_portfolio_state(imported_initial_state);
+    end if;
+    if backup_portfolio ? 'state'
+      and jsonb_typeof(backup_portfolio->'state') = 'object' then
+      imported_state := backup_portfolio->'state';
+      perform private.validate_portfolio_state(imported_state);
+    else
+      imported_state := jsonb_build_object(
+        'holdings', '[]'::jsonb,
+        'cash', jsonb_build_object('TWD', 0, 'USD', 0)
+      );
+    end if;
+    if imported_initial_state is null
+      and (jsonb_array_length(p_backup->'data'->'trades') > 0
+        or jsonb_array_length(p_backup->'data'->'portfolioBaselineVersions') > 0
+        or jsonb_array_length(p_backup->'data'->'portfolioLedgerSnapshots') > 0) then
+      raise exception '沒有起算資產時不能匯入投組歷史';
+    end if;
+    if backup_portfolio->>'initial_version' is not null then
+      imported_initial_version := (backup_portfolio->>'initial_version')::bigint;
+    end if;
+    if backup_portfolio->>'ledger_version' is not null then
+      imported_ledger_version := (backup_portfolio->>'ledger_version')::bigint;
+    end if;
+    if imported_initial_version < 0 or imported_ledger_version < 0 then
+      raise exception '投組資料版本無效';
+    end if;
+    if imported_initial_state is not null then
+      imported_state := imported_initial_state;
+    end if;
+
+    if imported_portfolio_id is null then
+      insert into public.portfolios (user_id, display_currency, state, initial_state)
+      values (current_user_id, imported_display_currency, imported_state, imported_initial_state)
+      returning id into imported_portfolio_id;
+    else
+      update public.portfolios
+      set display_currency = imported_display_currency,
+          state = imported_state,
+          initial_state = imported_initial_state,
+          initial_version = 0,
+          ledger_version = 0,
+          updated_at = now()
+      where id = imported_portfolio_id;
+    end if;
+  end if;
+
+  if jsonb_array_length(p_backup->'data'->'portfolioBaselineVersions') > 0 then
+    if imported_portfolio_id is null then
+      raise exception '缺少投資組合';
+    end if;
+    for row_data in
+      select source.*
+      from jsonb_to_recordset(p_backup->'data'->'portfolioBaselineVersions') as source(
+        id uuid, version bigint, state jsonb, created_at timestamptz
+      )
+    loop
+      perform private.validate_portfolio_state(row_data.state);
+      insert into public.portfolio_baseline_versions (id, portfolio_id, user_id, version, state, created_at)
+      values (row_data.id, imported_portfolio_id, current_user_id, row_data.version, row_data.state, coalesce(row_data.created_at, now()));
+    end loop;
+  end if;
+
+  if jsonb_array_length(p_backup->'data'->'trades') > 0 then
+    if imported_portfolio_id is null or imported_initial_state is null then
+      raise exception '交易缺少投資組合起算資產';
+    end if;
+    if exists (
+      select 1
+      from jsonb_to_recordset(p_backup->'data'->'trades') as source(
+        occurred_at timestamptz
+      )
+      where source.occurred_at is null or source.occurred_at > now()
+    ) then
+      raise exception '交易日期不能晚於現在';
+    end if;
+    insert into public.trades (
+      id, portfolio_id, user_id, side, market, symbol, quantity, price, currency,
+      occurred_at, created_at, transaction_group_id, version, status, previous_version_id,
+      voided_at, void_reason
+    )
+    select
+      source.id,
+      imported_portfolio_id,
+      current_user_id,
+      source.side,
+      source.market,
+      upper(trim(source.symbol)),
+      source.quantity,
+      source.price,
+      source.currency,
+      source.occurred_at,
+      coalesce(source.created_at, now()),
+      source.transaction_group_id,
+      source.version,
+      source.status,
+      null,
+      source.voided_at,
+      source.void_reason
+    from jsonb_to_recordset(p_backup->'data'->'trades') as source(
+      id uuid, side text, market text, symbol text, quantity numeric, price numeric,
+      currency text, occurred_at timestamptz, created_at timestamptz,
+      transaction_group_id uuid, version integer, status text,
+      previous_version_id uuid, voided_at timestamptz, void_reason text
+    );
+
+    if exists (
+      select 1
+      from jsonb_to_recordset(p_backup->'data'->'trades') as source(
+        id uuid, transaction_group_id uuid, version integer, previous_version_id uuid
+      )
+      where source.previous_version_id is not null
+        and not exists (
+          select 1
+          from public.trades as previous_trade
+          where previous_trade.id = source.previous_version_id
+            and previous_trade.portfolio_id = imported_portfolio_id
+            and previous_trade.transaction_group_id = source.transaction_group_id
+            and previous_trade.version < source.version
+        )
+    ) then
+      raise exception '交易版本鏈無效';
+    end if;
+    update public.trades as target_trade
+    set previous_version_id = source.previous_version_id
+    from jsonb_to_recordset(p_backup->'data'->'trades') as source(
+      id uuid, previous_version_id uuid
+    )
+    where target_trade.id = source.id
+      and target_trade.portfolio_id = imported_portfolio_id
+      and source.previous_version_id is not null;
+  end if;
+
+  if imported_portfolio_id is not null and imported_initial_state is not null then
+    imported_state := private.rebuild_portfolio_state(imported_portfolio_id, imported_initial_state);
+  end if;
+
+  if jsonb_array_length(p_backup->'data'->'portfolioLedgerSnapshots') > 0 then
+    if imported_portfolio_id is null then
+      raise exception '缺少投資組合';
+    end if;
+    for row_data in
+      select source.*
+      from jsonb_to_recordset(p_backup->'data'->'portfolioLedgerSnapshots') as source(
+        id uuid, ledger_version bigint, baseline_version bigint, event_type text,
+        trade_id uuid, state jsonb, created_at timestamptz
+      )
+    loop
+      perform private.validate_portfolio_state(row_data.state);
+      if row_data.trade_id is not null and not exists (
+        select 1 from public.trades
+        where id = row_data.trade_id and portfolio_id = imported_portfolio_id
+      ) then
+        raise exception '投組歷史快照的交易不存在';
+      end if;
+      insert into public.portfolio_ledger_snapshots (
+        id, portfolio_id, user_id, ledger_version, baseline_version, event_type,
+        trade_id, state, created_at
+      )
+      values (
+        row_data.id, imported_portfolio_id, current_user_id, row_data.ledger_version,
+        row_data.baseline_version, row_data.event_type, row_data.trade_id,
+        row_data.state, coalesce(row_data.created_at, now())
+      );
+    end loop;
+  end if;
+
+  select coalesce(max(version), 0)
+  into max_baseline_version
+  from public.portfolio_baseline_versions
+  where portfolio_id = imported_portfolio_id;
+
+  select coalesce(max(ledger_version), 0)
+  into max_ledger_version
+  from public.portfolio_ledger_snapshots
+  where portfolio_id = imported_portfolio_id;
+
+  if imported_portfolio_id is not null and backup_portfolio is not null then
+    if imported_initial_state is null then
+      update public.portfolios
+      set state = imported_state, initial_state = null, initial_version = 0, ledger_version = 0, updated_at = now()
+      where id = imported_portfolio_id;
+    else
+      update public.portfolios
+      set state = imported_state,
+          initial_state = imported_initial_state,
+          initial_version = greatest(imported_initial_version, max_baseline_version, 1),
+          ledger_version = greatest(imported_ledger_version, max_ledger_version, imported_initial_version, max_baseline_version, 1),
+          updated_at = now()
+      where id = imported_portfolio_id;
+    end if;
+  end if;
+
+  insert into public.goals (id, user_id, name, target_amount, current_amount, target_date, created_at, updated_at)
+  select source.id, current_user_id, source.name, source.target_amount, source.current_amount,
+    source.target_date, coalesce(source.created_at, now()), coalesce(source.updated_at, now())
+  from jsonb_to_recordset(p_backup->'data'->'goals') as source(
+    id uuid, name text, target_amount numeric, current_amount numeric, target_date date,
+    created_at timestamptz, updated_at timestamptz
+  );
+
+  insert into public.watch_conditions (
+    id, user_id, market, symbol, target_type, condition_type, threshold, enabled,
+    evaluation_state, lifecycle_state, last_value, last_data_date, triggered_at,
+    ended_at, viewed_at, created_at, updated_at
+  )
+  select source.id, current_user_id, source.market, upper(trim(source.symbol)), source.target_type,
+    source.condition_type, source.threshold, source.enabled, source.evaluation_state,
+    source.lifecycle_state, source.last_value, source.last_data_date, source.triggered_at,
+    source.ended_at, source.viewed_at, coalesce(source.created_at, now()), coalesce(source.updated_at, now())
+  from jsonb_to_recordset(p_backup->'data'->'watchConditions') as source(
+    id uuid, market text, symbol text, target_type text, condition_type text, threshold numeric,
+    enabled boolean, evaluation_state text, lifecycle_state text, last_value numeric,
+    last_data_date date, triggered_at timestamptz, ended_at timestamptz, viewed_at timestamptz,
+    created_at timestamptz, updated_at timestamptz
+  );
+
+  insert into public.daily_asset_snapshots (
+    id, user_id, snapshot_date, base_currency, usd_to_twd, exchange_rate_date,
+    exchange_rate_source, total_value, total_unrealized_pnl, stock_value, cash_value,
+    source, created_at
+  )
+  select source.id, current_user_id, source.snapshot_date, source.base_currency, source.usd_to_twd,
+    source.exchange_rate_date, source.exchange_rate_source, source.total_value,
+    source.total_unrealized_pnl, source.stock_value, source.cash_value, source.source,
+    coalesce(source.created_at, now())
+  from jsonb_to_recordset(p_backup->'data'->'dailyAssetSnapshots') as source(
+    id uuid, snapshot_date date, base_currency text, usd_to_twd numeric,
+    exchange_rate_date date, exchange_rate_source text, total_value numeric,
+    total_unrealized_pnl numeric, stock_value numeric, cash_value numeric, source text,
+    created_at timestamptz
+  );
+
+  insert into public.daily_data_status (
+    id, user_id, status_date, job_run_id, overall_status, quote_status, snapshot_status,
+    conclusion_status, missing_symbols, quote_data_dates, quote_sources, message,
+    created_at, updated_at
+  )
+  select source.id, current_user_id, source.status_date, null, source.overall_status,
+    source.quote_status, source.snapshot_status, source.conclusion_status, source.missing_symbols,
+    source.quote_data_dates, source.quote_sources, source.message,
+    coalesce(source.created_at, now()), coalesce(source.updated_at, now())
+  from jsonb_to_recordset(p_backup->'data'->'dailyDataStatus') as source(
+    id uuid, status_date date, overall_status text, quote_status text, snapshot_status text,
+    conclusion_status text, missing_symbols jsonb, quote_data_dates jsonb, quote_sources jsonb,
+    message text, created_at timestamptz, updated_at timestamptz
+  );
+
+  insert into public.daily_ai_conclusions (
+    id, user_id, conclusion_date, job_run_id, conclusion, details, source, generated_at,
+    created_at, updated_at
+  )
+  select source.id, current_user_id, source.conclusion_date, null, source.conclusion,
+    source.details, source.source, coalesce(source.generated_at, now()),
+    coalesce(source.created_at, now()), coalesce(source.updated_at, now())
+  from jsonb_to_recordset(p_backup->'data'->'dailyAiConclusions') as source(
+    id uuid, conclusion_date date, conclusion text, details jsonb, source text,
+    generated_at timestamptz, created_at timestamptz, updated_at timestamptz
+  );
+
+  insert into public.journal_entries (id, user_id, entry_date, content, ai_summary, created_at, updated_at)
+  select source.id, current_user_id, source.entry_date, source.content, source.ai_summary,
+    coalesce(source.created_at, now()), coalesce(source.updated_at, now())
+  from jsonb_to_recordset(p_backup->'data'->'journalEntries') as source(
+    id uuid, entry_date date, content text, ai_summary text, created_at timestamptz, updated_at timestamptz
+  );
+
+  return jsonb_build_object(
+    'portfolio_imported', backup_portfolio is not null,
+    'trade_count', jsonb_array_length(p_backup->'data'->'trades'),
+    'goal_count', jsonb_array_length(p_backup->'data'->'goals'),
+    'watch_condition_count', jsonb_array_length(p_backup->'data'->'watchConditions'),
+    'journal_count', jsonb_array_length(p_backup->'data'->'journalEntries')
+  );
+end;
+$$;
+
+revoke all on function public.import_portfolio_backup(jsonb) from public, anon, authenticated;
+grant execute on function public.import_portfolio_backup(jsonb) to authenticated;

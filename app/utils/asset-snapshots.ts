@@ -1,3 +1,25 @@
+export type SnapshotPeriod = 30 | 90 | 365 | 'custom'
+export interface SnapshotDateRange { start: string; end: string }
+
+export function snapshotDateRange(period: SnapshotPeriod, start = '', end = '', now = new Date()): SnapshotDateRange {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now)
+  if (period !== 'custom') {
+    if (![30, 90, 365].includes(period)) throw new Error('請選擇有效期間')
+    const first = new Date(`${today}T00:00:00Z`)
+    first.setUTCDate(first.getUTCDate() - period + 1)
+    return { start: first.toISOString().slice(0, 10), end: today }
+  }
+  for (const value of [start, end]) {
+    const date = new Date(`${value}T00:00:00Z`)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) {
+      throw new Error('請填寫有效的開始與結束日期')
+    }
+  }
+  if (start > end) throw new Error('開始日期不能晚於結束日期')
+  if (end > today) throw new Error('結束日期不能晚於今天')
+  return { start, end }
+}
+
 export interface AssetSnapshot {
   id: string
   snapshotDate: string
