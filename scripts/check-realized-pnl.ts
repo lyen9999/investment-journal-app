@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { calculateRealizedPnl, emptyPortfolio, type TransactionRecord } from '../app/utils/portfolio.ts'
+import { assertTradeAtOrAfterBaseline, calculateRealizedPnl, emptyPortfolio, replayTrades, validateInitialDate, type TransactionRecord } from '../app/utils/portfolio.ts'
 
 const initial = emptyPortfolio({ TWD: 10_000, USD: 1_000 })
 const transactions: TransactionRecord[] = [
@@ -58,6 +58,39 @@ const baselineReport = calculateRealizedPnl({
 ], '2026-01-01T00:00:00.000Z')
 assert.deepEqual(baselineReport.entries.map((entry) => entry.id), ['after-baseline'])
 assert.equal(baselineReport.totals.TWD.realizedPnl, 30)
+
+const baselineReplay = replayTrades(emptyPortfolio({ TWD: 1_000 }), [
+  {
+    id: 'replay-before-baseline', side: 'buy', market: 'TW', symbol: '2330', quantity: 2, price: 100,
+    currency: 'TWD', occurredAt: '2025-12-31T01:00:00.000Z', createdAt: '2025-12-31T01:00:00.000Z', status: 'active',
+  },
+  {
+    id: 'replay-at-baseline', side: 'buy', market: 'TW', symbol: '2330', quantity: 1, price: 300,
+    currency: 'TWD', occurredAt: '2026-01-01T00:00:00.000Z', createdAt: '2026-01-01T00:00:00.000Z', status: 'active',
+  },
+], [], '2026-01-01T00:00:00.000Z')
+assert.equal(baselineReplay.cash.TWD, 700)
+assert.deepEqual(baselineReplay.holdings, [{ market: 'TW', symbol: '2330', quantity: 1, averageCost: 300, currency: 'TWD' }])
+
+const dateOnlyReplay = replayTrades(emptyPortfolio({ TWD: 1_000 }), [
+  {
+    id: 'date-only-before', side: 'buy', market: 'TW', symbol: '2330', quantity: 1, price: 100,
+    currency: 'TWD', occurredAt: '2025-12-31T15:59:00.000Z', createdAt: '2025-12-31T15:59:00.000Z', status: 'active',
+  },
+  {
+    id: 'date-only-at', side: 'buy', market: 'TW', symbol: '2330', quantity: 1, price: 300,
+    currency: 'TWD', occurredAt: '2025-12-31T16:00:00.000Z', createdAt: '2025-12-31T16:00:00.000Z', status: 'active',
+  },
+], [], '2026-01-01')
+assert.equal(dateOnlyReplay.cash.TWD, 700)
+assert.equal(dateOnlyReplay.holdings[0]?.averageCost, 300)
+assert.equal(validateInitialDate('2026-01-01', new Date('2026-01-02T00:00:00.000Z')), '2026-01-01')
+assert.throws(() => validateInitialDate('2026-01-03', new Date('2026-01-02T00:00:00.000Z')), /起算日期不能晚於今天/)
+assert.throws(
+  () => assertTradeAtOrAfterBaseline('2025-12-31T01:00:00.000Z', '2026-01-01T00:00:00.000Z'),
+  /交易日期早於投資組合起算時間，請改用觀察筆記/,
+)
+assert.doesNotThrow(() => assertTradeAtOrAfterBaseline('2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'))
 
 assert.equal(calculateRealizedPnl(initial, transactions.filter((transaction) => transaction.side === 'buy')).entries.length, 0)
 

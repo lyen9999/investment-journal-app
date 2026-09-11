@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { applyCashDividend, emptyPortfolio, replayTrades } from '../app/utils/portfolio.ts'
+import { applyCashDividend, assertTradeAtOrAfterBaseline, emptyPortfolio, replayTrades } from '../app/utils/portfolio.ts'
 
 const dividend = {
   id: 'dividend-1',
@@ -32,6 +32,10 @@ assert.equal(fundedByDividend.holdings[0]?.quantity, 1)
 
 const withoutHolding = replayTrades(emptyPortfolio(), [], [dividend] as any)
 assert.equal(withoutHolding.cash.TWD, 100)
+
+assert.throws(() => assertTradeAtOrAfterBaseline(dividend.occurredAt, '2026-01-02'), /交易日期早於投資組合起算時間/)
+const beforeBaseline = replayTrades(emptyPortfolio(), [], [dividend] as any, '2026-01-02')
+assert.equal(beforeBaseline.cash.TWD, 0)
 
 assert.throws(() => applyCashDividend(emptyPortfolio(), {
   market: 'TW', symbol: '2330', amount: -1, currency: 'TWD',

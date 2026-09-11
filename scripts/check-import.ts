@@ -11,6 +11,7 @@ const backup = buildExportBundle({
     display_currency: 'TWD',
     state: { holdings: [], cash: { TWD: 500, USD: 0 } },
     initial_state: { holdings: [], cash: { TWD: 1000, USD: 0 } },
+    initial_date: '2026-09-01',
     ledger_version: 2,
     initial_version: 1,
   },
@@ -58,6 +59,7 @@ const backup = buildExportBundle({
     user_id: userId,
     version: 1,
     state: { holdings: [], cash: { TWD: 1000, USD: 0 } },
+    initial_date: '2026-09-01',
     created_at: '2026-09-10T00:00:00.000Z',
   }],
   portfolioLedgerSnapshots: [{
@@ -109,5 +111,16 @@ assert.throws(() => parseImportBackup(invalidReplay, userId, now), /交易資料
 const invalidFormat = structuredClone(backup)
 invalidFormat.format = 'other'
 assert.throws(() => parseImportBackup(invalidFormat, userId, now), /備份格式無法辨識/)
+
+const futureInitialDate = structuredClone(backup)
+futureInitialDate.data.portfolio.initial_date = '2026-09-12'
+assert.throws(() => parseImportBackup(futureInitialDate, userId, now), /起算日期不能晚於今天/)
+
+const legacyPreBaselineTrade = structuredClone(backup)
+delete legacyPreBaselineTrade.data.portfolio.initial_date
+delete legacyPreBaselineTrade.data.portfolioBaselineVersions[0].initial_date
+legacyPreBaselineTrade.data.trades[0].side = 'sell'
+legacyPreBaselineTrade.data.trades[0].occurred_at = '2026-08-31T01:00:00.000Z'
+assert.doesNotThrow(() => parseImportBackup(legacyPreBaselineTrade, userId, now))
 
 console.log('data import checks: ok')

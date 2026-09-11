@@ -6,10 +6,12 @@ const props = withDefaults(defineProps<{
   transaction: TransactionRecord | null
   saving: boolean
   error: string
+  minimumDate?: string | null
 }>(), {
   transaction: null,
   saving: false,
   error: '',
+  minimumDate: null,
 })
 
 const emit = defineEmits<{
@@ -29,6 +31,7 @@ const form = reactive({
 })
 
 const currency = computed(() => form.market === 'TW' ? 'TWD' : 'USD')
+const minimumOccurredAt = computed(() => props.minimumDate ? `${props.minimumDate}T00:00` : undefined)
 
 function taipeiDateTimeInput(value: string): string {
   const values = new Intl.DateTimeFormat('en-CA', {
@@ -111,7 +114,7 @@ watch(() => props.transaction, resetForm, { immediate: true })
     </div>
     <div class="trade-field">
       <label for="trade-occurred-at">什麼時候交易？</label>
-      <input id="trade-occurred-at" v-model="form.occurredAt" type="datetime-local" required>
+      <input id="trade-occurred-at" v-model="form.occurredAt" type="datetime-local" :min="minimumOccurredAt" required>
     </div>
     <p class="trade-form-note">費用由你輸入；不自動推定券商或稅務規則。</p>
     <p v-if="props.error" class="form-message form-message-error" role="alert">{{ props.error }}</p>

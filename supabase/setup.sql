@@ -269,6 +269,7 @@ create table if not exists public.portfolios (
   display_currency text not null default 'TWD' check (display_currency in ('TWD', 'USD')),
   state jsonb not null default '{"holdings": [], "cash": {"TWD": 0, "USD": 0}}'::jsonb,
   initial_state jsonb,
+  initial_date date,
   ledger_version bigint not null default 0 check (ledger_version >= 0),
   initial_version bigint not null default 0 check (initial_version >= 0),
   created_at timestamptz not null default now(),
@@ -321,6 +322,9 @@ create index if not exists trades_portfolio_occurred_at_idx
 
 alter table public.portfolios
   add column if not exists initial_state jsonb;
+
+alter table public.portfolios
+  add column if not exists initial_date date;
 
 alter table public.portfolios
   add column if not exists ledger_version bigint not null default 0;
@@ -478,6 +482,7 @@ create table if not exists public.portfolio_baseline_versions (
   user_id uuid not null references auth.users(id) on delete cascade,
   version bigint not null check (version > 0),
   state jsonb not null,
+  initial_date date,
   created_at timestamptz not null default now(),
   unique (portfolio_id, version)
 );
@@ -485,11 +490,34 @@ create table if not exists public.portfolio_baseline_versions (
 create index if not exists portfolio_baseline_versions_portfolio_idx
   on public.portfolio_baseline_versions (portfolio_id, version desc);
 
-insert into public.portfolio_baseline_versions (portfolio_id, user_id, version, state, created_at)
-select id, user_id, 1, initial_state, created_at
+alter table public.portfolio_baseline_versions
+  add column if not exists initial_date date;
+
+update public.portfolio_baseline_versions
+set initial_date = (created_at at time zone 'Asia/Taipei')::date
+where initial_date is null;
+
+alter table public.portfolio_baseline_versions
+  alter column initial_date set not null;
+
+insert into public.portfolio_baseline_versions (portfolio_id, user_id, version, state, initial_date, created_at)
+select id, user_id, 1, initial_state,
+  coalesce(initial_date, (created_at at time zone 'Asia/Taipei')::date),
+  created_at
 from public.portfolios
 where initial_state is not null
 on conflict (portfolio_id, version) do nothing;
+
+update public.portfolios as portfolio
+set initial_date = baseline.initial_date
+from (
+  select distinct on (portfolio_id) portfolio_id, initial_date
+  from public.portfolio_baseline_versions
+  order by portfolio_id, version desc
+) as baseline
+where portfolio.id = baseline.portfolio_id
+  and portfolio.initial_state is not null
+  and portfolio.initial_date is null;
 
 create table if not exists public.portfolio_ledger_snapshots (
   id uuid primary key default gen_random_uuid(),
@@ -852,9 +880,12 @@ begin
 end;
 $$;
 
+drop function if exists private.rebuild_portfolio_state(uuid, jsonb);
+
 create or replace function private.rebuild_portfolio_state(
   p_portfolio_id uuid,
-  p_initial_state jsonb
+  p_initial_state jsonb,
+  p_initial_date date default null
 )
 returns jsonb
 language plpgsql
@@ -888,6 +919,7 @@ begin
       from public.trades as trade_row
       where trade_row.portfolio_id = p_portfolio_id
         and trade_row.status = 'active'
+        and (p_initial_date is null or (trade_row.occurred_at at time zone 'Asia/Taipei')::date >= p_initial_date)
       union all
       select
         'cash_dividend'::text as event_kind,
@@ -906,6 +938,7 @@ begin
       from public.cash_dividends as dividend_row
       where dividend_row.portfolio_id = p_portfolio_id
         and dividend_row.status = 'active'
+        and (p_initial_date is null or (dividend_row.occurred_at at time zone 'Asia/Taipei')::date >= p_initial_date)
     ) as events
     order by occurred_at asc, created_at asc, id asc
   loop
@@ -939,12 +972,13 @@ $$;
 revoke all on function private.validate_portfolio_state(jsonb) from public, anon, authenticated;
 revoke all on function private.apply_trade_to_state(jsonb, text, text, text, numeric, numeric, numeric, numeric, text) from public, anon, authenticated;
 revoke all on function private.apply_cash_dividend_to_state(jsonb, text, text, numeric, text) from public, anon, authenticated;
-revoke all on function private.rebuild_portfolio_state(uuid, jsonb) from public, anon, authenticated;
+revoke all on function private.rebuild_portfolio_state(uuid, jsonb, date) from public, anon, authenticated;
 
 drop function if exists public.save_trade(uuid, text, text, text, numeric, numeric, text, timestamptz, jsonb);
 drop function if exists public.set_initial_portfolio(uuid, jsonb, jsonb);
 drop function if exists public.replace_trade(uuid, uuid, text, text, text, numeric, numeric, text, timestamptz, jsonb);
 drop function if exists public.delete_trade(uuid, uuid, jsonb);
+drop function if exists public.set_portfolio_baseline(uuid, jsonb, bigint);
 drop function if exists public.create_trade_version(uuid, text, text, text, numeric, numeric, text, timestamptz, bigint);
 drop function if exists public.edit_trade_version(uuid, uuid, text, text, text, numeric, numeric, text, timestamptz, bigint);
 drop function if exists public.create_cash_dividend_version(uuid, text, text, numeric, text, timestamptz, bigint);
@@ -955,6 +989,7 @@ drop function if exists public.restore_cash_dividend_version(uuid, uuid, bigint)
 create or replace function public.set_portfolio_baseline(
   p_portfolio_id uuid,
   p_initial_state jsonb,
+  p_initial_date date,
   p_expected_ledger_version bigint
 )
 returns jsonb
@@ -978,6 +1013,12 @@ begin
   if p_expected_ledger_version is null then
     raise exception '缺少資料版本';
   end if;
+  if p_initial_date is null then
+    raise exception '缺少起算日期';
+  end if;
+  if p_initial_date > (now() at time zone 'Asia/Taipei')::date then
+    raise exception '起算日期不能晚於今天';
+  end if;
 
   select * into current_portfolio
   from public.portfolios
@@ -993,7 +1034,7 @@ begin
   end if;
 
   perform private.validate_portfolio_state(p_initial_state);
-  next_state := private.rebuild_portfolio_state(p_portfolio_id, p_initial_state);
+  next_state := private.rebuild_portfolio_state(p_portfolio_id, p_initial_state, p_initial_date);
   next_initial_version := case
     when current_portfolio.initial_state is null then 1
     else greatest(current_portfolio.initial_version + 1, 1)
@@ -1006,14 +1047,15 @@ begin
 
   update public.portfolios
   set initial_state = p_initial_state,
+      initial_date = p_initial_date,
       initial_version = next_initial_version,
       state = next_state,
       ledger_version = next_ledger_version,
       updated_at = now()
   where id = p_portfolio_id;
 
-  insert into public.portfolio_baseline_versions (portfolio_id, user_id, version, state)
-  values (p_portfolio_id, (select auth.uid()), next_initial_version, p_initial_state);
+  insert into public.portfolio_baseline_versions (portfolio_id, user_id, version, state, initial_date)
+  values (p_portfolio_id, (select auth.uid()), next_initial_version, p_initial_state, p_initial_date);
 
   insert into public.portfolio_ledger_snapshots (
     portfolio_id, user_id, ledger_version, baseline_version, event_type, state
@@ -1081,6 +1123,13 @@ begin
   if current_portfolio.ledger_version <> p_expected_ledger_version then
     raise exception '資料已在其他裝置更新，請重新載入後再試' using errcode = '40001';
   end if;
+  if coalesce(p_occurred_at, now()) > now() then
+    raise exception '交易日期不能晚於現在';
+  end if;
+  if current_portfolio.initial_date is not null
+    and (coalesce(p_occurred_at, now()) at time zone 'Asia/Taipei')::date < current_portfolio.initial_date then
+    raise exception '交易日期早於投資組合起算時間，請改用觀察筆記。';
+  end if;
 
   insert into public.trades (
     portfolio_id, user_id, side, market, symbol, quantity, price, fee, tax, currency, occurred_at
@@ -1100,7 +1149,7 @@ begin
   )
   returning * into saved_trade;
 
-  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state);
+  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state, current_portfolio.initial_date);
   next_ledger_version := current_portfolio.ledger_version + 1;
 
   update public.portfolios
@@ -1179,6 +1228,13 @@ begin
   if current_portfolio.ledger_version <> p_expected_ledger_version then
     raise exception '資料已在其他裝置更新，請重新載入後再試' using errcode = '40001';
   end if;
+  if coalesce(p_occurred_at, now()) > now() then
+    raise exception '交易日期不能晚於現在';
+  end if;
+  if current_portfolio.initial_date is not null
+    and (coalesce(p_occurred_at, now()) at time zone 'Asia/Taipei')::date < current_portfolio.initial_date then
+    raise exception '交易日期早於投資組合起算時間，請改用觀察筆記。';
+  end if;
 
   select * into previous_trade
   from public.trades
@@ -1221,7 +1277,7 @@ begin
   )
   returning * into saved_trade;
 
-  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state);
+  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state, current_portfolio.initial_date);
   next_ledger_version := current_portfolio.ledger_version + 1;
 
   update public.portfolios
@@ -1305,7 +1361,7 @@ begin
     raise exception '找不到有效交易';
   end if;
 
-  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state);
+  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state, current_portfolio.initial_date);
   next_ledger_version := current_portfolio.ledger_version + 1;
 
   update public.portfolios
@@ -1386,6 +1442,10 @@ begin
   if not found or previous_trade.status <> 'voided' then
     raise exception '只有已作廢交易可以恢復';
   end if;
+  if current_portfolio.initial_date is not null
+    and (previous_trade.occurred_at at time zone 'Asia/Taipei')::date < current_portfolio.initial_date then
+    raise exception '交易日期早於投資組合起算時間，請改用觀察筆記。';
+  end if;
 
   update public.trades
   set status = 'superseded'
@@ -1414,7 +1474,7 @@ begin
   )
   returning * into saved_trade;
 
-  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state);
+  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state, current_portfolio.initial_date);
   next_ledger_version := current_portfolio.ledger_version + 1;
 
   update public.portfolios
@@ -1503,6 +1563,10 @@ begin
   if coalesce(p_occurred_at, now()) > now() then
     raise exception '股利入帳日期不能晚於現在';
   end if;
+  if current_portfolio.initial_date is not null
+    and (coalesce(p_occurred_at, now()) at time zone 'Asia/Taipei')::date < current_portfolio.initial_date then
+    raise exception '股利入帳日期早於投資組合起算時間，請改用觀察筆記。';
+  end if;
 
   insert into public.cash_dividends (
     portfolio_id, user_id, market, symbol, amount, currency, occurred_at
@@ -1518,7 +1582,7 @@ begin
   )
   returning * into saved_dividend;
 
-  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state);
+  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state, current_portfolio.initial_date);
   next_ledger_version := current_portfolio.ledger_version + 1;
 
   update public.portfolios
@@ -1608,6 +1672,10 @@ begin
   if coalesce(p_occurred_at, now()) > now() then
     raise exception '股利入帳日期不能晚於現在';
   end if;
+  if current_portfolio.initial_date is not null
+    and (coalesce(p_occurred_at, now()) at time zone 'Asia/Taipei')::date < current_portfolio.initial_date then
+    raise exception '股利入帳日期早於投資組合起算時間，請改用觀察筆記。';
+  end if;
 
   select * into previous_dividend
   from public.cash_dividends
@@ -1646,7 +1714,7 @@ begin
   )
   returning * into saved_dividend;
 
-  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state);
+  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state, current_portfolio.initial_date);
   next_ledger_version := current_portfolio.ledger_version + 1;
 
   update public.portfolios
@@ -1730,7 +1798,7 @@ begin
     raise exception '找不到有效現金股利';
   end if;
 
-  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state);
+  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state, current_portfolio.initial_date);
   next_ledger_version := current_portfolio.ledger_version + 1;
 
   update public.portfolios
@@ -1811,6 +1879,10 @@ begin
   if not found or previous_dividend.status <> 'voided' then
     raise exception '只有已作廢現金股利可以恢復';
   end if;
+  if current_portfolio.initial_date is not null
+    and (previous_dividend.occurred_at at time zone 'Asia/Taipei')::date < current_portfolio.initial_date then
+    raise exception '股利入帳日期早於投資組合起算時間，請改用觀察筆記。';
+  end if;
 
   update public.cash_dividends
   set status = 'superseded'
@@ -1835,7 +1907,7 @@ begin
   )
   returning * into saved_dividend;
 
-  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state);
+  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state, current_portfolio.initial_date);
   next_ledger_version := current_portfolio.ledger_version + 1;
 
   update public.portfolios
@@ -1867,7 +1939,7 @@ begin
 end;
 $$;
 
-revoke all on function public.set_portfolio_baseline(uuid, jsonb, bigint) from public, anon, authenticated;
+revoke all on function public.set_portfolio_baseline(uuid, jsonb, date, bigint) from public, anon, authenticated;
 revoke all on function public.create_trade_version(uuid, text, text, text, numeric, numeric, numeric, numeric, text, timestamptz, bigint) from public, anon, authenticated;
 revoke all on function public.edit_trade_version(uuid, uuid, text, text, text, numeric, numeric, numeric, numeric, text, timestamptz, bigint) from public, anon, authenticated;
 revoke all on function public.void_trade_version(uuid, uuid, bigint) from public, anon, authenticated;
@@ -1876,7 +1948,7 @@ revoke all on function public.create_cash_dividend_version(uuid, text, text, num
 revoke all on function public.edit_cash_dividend_version(uuid, uuid, text, text, numeric, text, timestamptz, bigint) from public, anon, authenticated;
 revoke all on function public.void_cash_dividend_version(uuid, uuid, bigint) from public, anon, authenticated;
 revoke all on function public.restore_cash_dividend_version(uuid, uuid, bigint) from public, anon, authenticated;
-grant execute on function public.set_portfolio_baseline(uuid, jsonb, bigint) to authenticated;
+grant execute on function public.set_portfolio_baseline(uuid, jsonb, date, bigint) to authenticated;
 grant execute on function public.create_trade_version(uuid, text, text, text, numeric, numeric, numeric, numeric, text, timestamptz, bigint) to authenticated;
 grant execute on function public.edit_trade_version(uuid, uuid, text, text, text, numeric, numeric, numeric, numeric, text, timestamptz, bigint) to authenticated;
 grant execute on function public.void_trade_version(uuid, uuid, bigint) to authenticated;
@@ -2621,6 +2693,7 @@ declare
   imported_portfolio_id uuid;
   backup_portfolio jsonb;
   imported_initial_state jsonb;
+  imported_initial_date date;
   imported_state jsonb;
   imported_display_currency text := 'TWD';
   imported_initial_version bigint := 0;
@@ -2749,22 +2822,44 @@ begin
     if backup_portfolio->>'ledger_version' is not null then
       imported_ledger_version := (backup_portfolio->>'ledger_version')::bigint;
     end if;
+    if backup_portfolio ? 'initial_date' and backup_portfolio->>'initial_date' is not null then
+      begin
+        imported_initial_date := (backup_portfolio->>'initial_date')::date;
+      exception when others then
+        raise exception '投資組合起算日期格式無效';
+      end;
+    end if;
     if imported_initial_version < 0 or imported_ledger_version < 0 then
       raise exception '投組資料版本無效';
     end if;
     if imported_initial_state is not null then
       imported_state := imported_initial_state;
     end if;
+    if imported_initial_state is not null and imported_initial_date is null then
+      select coalesce(source.initial_date, (coalesce(source.created_at, now()) at time zone 'Asia/Taipei')::date)
+      into imported_initial_date
+      from jsonb_to_recordset(p_backup->'data'->'portfolioBaselineVersions') as source(
+        version bigint, initial_date date, created_at timestamptz
+      )
+      order by source.version desc
+      limit 1;
+      imported_initial_date := coalesce(imported_initial_date, (now() at time zone 'Asia/Taipei')::date);
+    end if;
+    if imported_initial_date is not null
+      and imported_initial_date > (now() at time zone 'Asia/Taipei')::date then
+      raise exception '起算日期不能晚於今天';
+    end if;
 
     if imported_portfolio_id is null then
-      insert into public.portfolios (user_id, display_currency, state, initial_state)
-      values (current_user_id, imported_display_currency, imported_state, imported_initial_state)
+      insert into public.portfolios (user_id, display_currency, state, initial_state, initial_date)
+      values (current_user_id, imported_display_currency, imported_state, imported_initial_state, imported_initial_date)
       returning id into imported_portfolio_id;
     else
       update public.portfolios
       set display_currency = imported_display_currency,
           state = imported_state,
           initial_state = imported_initial_state,
+          initial_date = imported_initial_date,
           initial_version = 0,
           ledger_version = 0,
           updated_at = now()
@@ -2779,12 +2874,20 @@ begin
     for row_data in
       select source.*
       from jsonb_to_recordset(p_backup->'data'->'portfolioBaselineVersions') as source(
-        id uuid, version bigint, state jsonb, created_at timestamptz
+        id uuid, version bigint, state jsonb, initial_date date, created_at timestamptz
       )
     loop
       perform private.validate_portfolio_state(row_data.state);
-      insert into public.portfolio_baseline_versions (id, portfolio_id, user_id, version, state, created_at)
-      values (row_data.id, imported_portfolio_id, current_user_id, row_data.version, row_data.state, coalesce(row_data.created_at, now()));
+      insert into public.portfolio_baseline_versions (id, portfolio_id, user_id, version, state, initial_date, created_at)
+      values (
+        row_data.id,
+        imported_portfolio_id,
+        current_user_id,
+        row_data.version,
+        row_data.state,
+        coalesce(row_data.initial_date, (coalesce(row_data.created_at, now()) at time zone 'Asia/Taipei')::date),
+        coalesce(row_data.created_at, now())
+      );
     end loop;
   end if;
 
@@ -2929,7 +3032,7 @@ begin
   end if;
 
   if imported_portfolio_id is not null and imported_initial_state is not null then
-    imported_state := private.rebuild_portfolio_state(imported_portfolio_id, imported_initial_state);
+    imported_state := private.rebuild_portfolio_state(imported_portfolio_id, imported_initial_state, imported_initial_date);
   end if;
 
   if jsonb_array_length(p_backup->'data'->'portfolioLedgerSnapshots') > 0 then
@@ -2981,12 +3084,13 @@ begin
   if imported_portfolio_id is not null and backup_portfolio is not null then
     if imported_initial_state is null then
       update public.portfolios
-      set state = imported_state, initial_state = null, initial_version = 0, ledger_version = 0, updated_at = now()
+      set state = imported_state, initial_state = null, initial_date = null, initial_version = 0, ledger_version = 0, updated_at = now()
       where id = imported_portfolio_id;
     else
       update public.portfolios
       set state = imported_state,
           initial_state = imported_initial_state,
+          initial_date = imported_initial_date,
           initial_version = greatest(imported_initial_version, max_baseline_version, 1),
           ledger_version = greatest(imported_ledger_version, max_ledger_version, imported_initial_version, max_baseline_version, 1),
           updated_at = now()

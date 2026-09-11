@@ -27,13 +27,16 @@ import UiBadge from './components/ui/Badge.vue'
 import UiButton from './components/ui/Button.vue'
 import UiCard from './components/ui/Card.vue'
 import {
+  assertTradeAtOrAfterBaseline,
   calculatePortfolioSummary,
   calculateRealizedPnl,
+  dateInTaipei,
   emptyPortfolio,
   holdingKey,
   parsePortfolioState,
   replayTrades,
   tradeFromDraft,
+  validateInitialDate,
 } from './utils/portfolio'
 import { useInvestmentSupabase } from './utils/supabase'
 import { normalizeGoalDraft, parseGoalRow } from './utils/goals'
@@ -415,9 +418,9 @@ const settingInitialPortfolio = shallowRef(false)
 const isPreviewPortfolio = shallowRef(true)
 const portfolio = shallowRef<PortfolioState>(demoPortfolio)
 const initialPortfolio = shallowRef<PortfolioState | null>(null)
+const initialPortfolioDate = shallowRef<string | null>(null)
 const ledgerVersion = shallowRef(0)
 const initialPortfolioVersion = shallowRef(0)
-const initialPortfolioAt = shallowRef<string | null>(null)
 const marketPrices = shallowRef<Record<string, number>>({ ...demoPrices })
 const transactions = shallowRef<TransactionRecord[]>([])
 const cashDividends = shallowRef<CashDividend[]>([])
@@ -1197,7 +1200,7 @@ const portfolioSummary = computed<PortfolioSummary | null>(() => {
 })
 
 const realizedPnlReport = computed(() => initialPortfolio.value
-  ? calculateRealizedPnl(initialPortfolio.value, transactions.value, initialPortfolioAt.value ?? undefined)
+  ? calculateRealizedPnl(initialPortfolio.value, transactions.value, initialPortfolioDate.value)
   : null)
 
 const quoteSourceLabel = computed(() => {
@@ -1503,9 +1506,9 @@ function resetPreviewState(): void {
   isPreviewPortfolio.value = true
   portfolio.value = demoPortfolio
   initialPortfolio.value = null
+  initialPortfolioDate.value = null
   ledgerVersion.value = 0
   initialPortfolioVersion.value = 0
-  initialPortfolioAt.value = null
   marketPrices.value = { ...demoPrices }
   displayCurrency.value = 'TWD'
   savedDisplayCurrency.value = 'TWD'
@@ -2098,21 +2101,23 @@ async function handleDataImported(): Promise<void> {
   if (currentUser.value) await handleAuthenticatedSession(currentUser.value.id)
 }
 
-async function loadCurrentBaselineAt(currentPortfolioId: string, version: number): Promise<void> {
+async function loadCurrentBaselineDate(currentPortfolioId: string, version: number): Promise<void> {
   if (!supabase || version < 1) {
-    initialPortfolioAt.value = null
+    initialPortfolioDate.value = null
     return
   }
 
   const { data, error } = await supabase
     .from('portfolio_baseline_versions')
-    .select('created_at')
+    .select('initial_date, created_at')
     .eq('portfolio_id', currentPortfolioId)
     .eq('version', version)
     .maybeSingle()
 
   if (error) throw error
-  initialPortfolioAt.value = data?.created_at ?? null
+  initialPortfolioDate.value = typeof data?.initial_date === 'string'
+    ? data.initial_date
+    : data?.created_at ? dateInTaipei(String(data.created_at)) : null
 }
 
 async function loadCloudPortfolio(userId: string): Promise<void> {
@@ -2144,7 +2149,7 @@ async function loadCloudPortfolio(userId: string): Promise<void> {
       initialPortfolio.value = cloudPortfolio.initial_state
         ? parsePortfolioState(cloudPortfolio.initial_state)
         : null
-      await loadCurrentBaselineAt(cloudPortfolio.id, initialPortfolioVersion.value)
+      await loadCurrentBaselineDate(cloudPortfolio.id, initialPortfolioVersion.value)
       marketPrices.value = pricesForPortfolio(loadedPortfolio)
 
       const { data: cloudTrades, error: tradesError } = await supabase
@@ -2799,7 +2804,7 @@ function applyLedgerMutation(mutation: LedgerMutation): void {
   initialPortfolioVersion.value = mutation.initialVersion
 }
 
-async function saveInitialPortfolio(state: PortfolioState): Promise<void> {
+async function saveInitialPortfolio(state: PortfolioState, initialDate: string): Promise<void> {
   tradeError.value = ''
   tradeSuccess.value = ''
 
@@ -2811,7 +2816,8 @@ async function saveInitialPortfolio(state: PortfolioState): Promise<void> {
   settingInitialPortfolio.value = true
   try {
     const parsedInitialPortfolio = parsePortfolioState(state)
-    replayTrades(parsedInitialPortfolio, transactions.value, cashDividends.value)
+    const parsedInitialDate = validateInitialDate(initialDate)
+    replayTrades(parsedInitialPortfolio, transactions.value, cashDividends.value, parsedInitialDate)
 
     if (!portfolioId.value) {
       const { data, error } = await supabase
@@ -2832,14 +2838,16 @@ async function saveInitialPortfolio(state: PortfolioState): Promise<void> {
     const { data, error } = await supabase.rpc('set_portfolio_baseline', {
       p_portfolio_id: currentPortfolioId,
       p_initial_state: parsedInitialPortfolio,
+      p_initial_date: parsedInitialDate,
       p_expected_ledger_version: ledgerVersion.value,
     })
     if (error) throw error
     const mutation = parseLedgerMutation(data)
 
     initialPortfolio.value = parsedInitialPortfolio
+    initialPortfolioDate.value = parsedInitialDate
     applyLedgerMutation(mutation)
-    await loadCurrentBaselineAt(currentPortfolioId, mutation.initialVersion)
+    await loadCurrentBaselineDate(currentPortfolioId, mutation.initialVersion)
     isPreviewPortfolio.value = false
     editingInitialPortfolio.value = false
     showTradeForm.value = false
@@ -2874,6 +2882,7 @@ async function submitTrade(draft: TradeDraft): Promise<void> {
 
   try {
     if (!initialPortfolio.value) throw new Error('請先設定起始資產。')
+    assertTradeAtOrAfterBaseline(draft.occurredAt, initialPortfolioDate.value)
     const trade = tradeFromDraft(draft)
     replayTrades(initialPortfolio.value, [
       ...transactions.value,
@@ -2884,7 +2893,7 @@ async function submitTrade(draft: TradeDraft): Promise<void> {
         createdAt: new Date().toISOString(),
         status: 'active',
       },
-    ], cashDividends.value)
+    ], cashDividends.value, initialPortfolioDate.value)
     const priceKey = holdingKey(trade.market, trade.symbol)
     const mutation = await persistTrade(trade, draft.occurredAt)
     if (!mutation.trade) throw new Error('雲端資料沒有回傳交易紀錄。')
@@ -2923,6 +2932,7 @@ async function updateTransaction(draft: TradeDraft): Promise<void> {
 
   try {
     const trade = tradeFromDraft(draft)
+    assertTradeAtOrAfterBaseline(draft.occurredAt, initialPortfolioDate.value)
     const previousTrade = editingTransaction.value
     if (!previousTrade) throw new Error('找不到要編輯的有效交易。')
     const nextTransactions = transactions.value.map((transaction) =>
@@ -2941,7 +2951,7 @@ async function updateTransaction(draft: TradeDraft): Promise<void> {
         version: (previousTrade.version ?? 1) + 1,
         status: 'active',
       },
-    ], cashDividends.value)
+    ], cashDividends.value, initialPortfolioDate.value)
     const { data, error } = await supabase.rpc('edit_trade_version', {
       p_portfolio_id: portfolioId.value,
       p_trade_id: previousTrade.id,
@@ -2994,7 +3004,7 @@ async function voidTransaction(transaction: TransactionRecord): Promise<void> {
     const nextTransactions = transactions.value.map((item) => item.id === transaction.id
       ? { ...item, status: 'voided' as const, voidedAt: new Date().toISOString() }
       : item)
-    replayTrades(initialPortfolio.value, nextTransactions, cashDividends.value)
+    replayTrades(initialPortfolio.value, nextTransactions, cashDividends.value, initialPortfolioDate.value)
     const { data, error } = await supabase.rpc('void_trade_version', {
       p_portfolio_id: portfolioId.value,
       p_trade_id: transaction.id,
@@ -3038,7 +3048,8 @@ async function restoreTransaction(transaction: TransactionRecord): Promise<void>
       voidedAt: null,
       voidReason: null,
     }
-    replayTrades(initialPortfolio.value, [...transactions.value, restoredTransaction], cashDividends.value)
+    assertTradeAtOrAfterBaseline(restoredTransaction.occurredAt, initialPortfolioDate.value)
+    replayTrades(initialPortfolio.value, [...transactions.value, restoredTransaction], cashDividends.value, initialPortfolioDate.value)
     const { data, error } = await supabase.rpc('restore_trade_version', {
       p_portfolio_id: portfolioId.value,
       p_trade_id: transaction.id,
@@ -3081,6 +3092,7 @@ async function submitCashDividend(draft: CashDividendDraft): Promise<void> {
 
   try {
     if (!initialPortfolio.value) throw new Error('請先設定起始資產。')
+    assertTradeAtOrAfterBaseline(draft.occurredAt, initialPortfolioDate.value)
     const dividend: CashDividend = {
       id: 'pending-cash-dividend',
       market: draft.market,
@@ -3091,7 +3103,7 @@ async function submitCashDividend(draft: CashDividendDraft): Promise<void> {
       createdAt: new Date().toISOString(),
       status: 'active',
     }
-    replayTrades(initialPortfolio.value, transactions.value, [...cashDividends.value, dividend])
+    replayTrades(initialPortfolio.value, transactions.value, [...cashDividends.value, dividend], initialPortfolioDate.value)
     const mutation = await persistCashDividend(draft)
     if (!mutation.cashDividend) throw new Error('雲端資料沒有回傳現金股利紀錄。')
 
@@ -3124,6 +3136,7 @@ async function updateCashDividend(draft: CashDividendDraft): Promise<void> {
 
   try {
     const previousDividend = editingCashDividend.value
+    assertTradeAtOrAfterBaseline(draft.occurredAt, initialPortfolioDate.value)
     const nextDividends = cashDividends.value.map((dividend) =>
       dividend.id === previousDividend.id
         ? { ...dividend, status: 'superseded' as const }
@@ -3141,7 +3154,7 @@ async function updateCashDividend(draft: CashDividendDraft): Promise<void> {
       version: (previousDividend.version ?? 1) + 1,
       status: 'active',
     }
-    replayTrades(initialPortfolio.value, transactions.value, [...nextDividends, pendingDividend])
+    replayTrades(initialPortfolio.value, transactions.value, [...nextDividends, pendingDividend], initialPortfolioDate.value)
     const { data, error } = await supabase.rpc('edit_cash_dividend_version', {
       p_portfolio_id: portfolioId.value,
       p_cash_dividend_id: previousDividend.id,
@@ -3189,7 +3202,7 @@ async function voidCashDividend(dividend: CashDividend): Promise<void> {
     const nextDividends = cashDividends.value.map((item) => item.id === dividend.id
       ? { ...item, status: 'voided' as const, voidedAt: new Date().toISOString() }
       : item)
-    replayTrades(initialPortfolio.value, transactions.value, nextDividends)
+    replayTrades(initialPortfolio.value, transactions.value, nextDividends, initialPortfolioDate.value)
     const { data, error } = await supabase.rpc('void_cash_dividend_version', {
       p_portfolio_id: portfolioId.value,
       p_cash_dividend_id: dividend.id,
@@ -3233,7 +3246,8 @@ async function restoreCashDividend(dividend: CashDividend): Promise<void> {
       voidedAt: null,
       voidReason: null,
     }
-    replayTrades(initialPortfolio.value, transactions.value, [...cashDividends.value, restoredDividend])
+    assertTradeAtOrAfterBaseline(restoredDividend.occurredAt, initialPortfolioDate.value)
+    replayTrades(initialPortfolio.value, transactions.value, [...cashDividends.value, restoredDividend], initialPortfolioDate.value)
     const { data, error } = await supabase.rpc('restore_cash_dividend_version', {
       p_portfolio_id: portfolioId.value,
       p_cash_dividend_id: dividend.id,
@@ -3881,16 +3895,17 @@ onUnmounted(() => {
 
           <div v-if="currentUser && initialPortfolio && !editingInitialPortfolio" class="initial-portfolio-summary">
             <div>
-              <strong>起始資產已設定・第 {{ initialPortfolioVersion }} 版</strong>
-              <span>目前有效的交易，都會從這個基準重新算。</span>
+              <strong>起算資產已設定・第 {{ initialPortfolioVersion }} 版</strong>
+              <span>這是起算資產，不代表完整交易歷史。起算日期 {{ initialPortfolioDate }}；目前有效的交易會從這個基準重新算。</span>
             </div>
-            <button class="transaction-edit-button" type="button" @click="startInitialPortfolioEdit">修改起始資產</button>
+            <button class="transaction-edit-button" type="button" @click="startInitialPortfolioEdit">修改起算資產</button>
           </div>
           <InitialPortfolioForm
             v-if="currentUser && (!initialPortfolio || editingInitialPortfolio)"
             :saving="settingInitialPortfolio"
             :error="tradeError"
             :initial-state="initialPortfolio"
+            :initial-date="initialPortfolioDate"
             :editing="Boolean(initialPortfolio)"
             @save="saveInitialPortfolio"
             @cancel="cancelInitialPortfolioEdit"
@@ -3900,6 +3915,7 @@ onUnmounted(() => {
             :transaction="editingTransaction"
             :saving="savingTrade || authLoading || dataLoading"
             :error="tradeError"
+            :minimum-date="initialPortfolioDate"
             @save="editingTransaction ? updateTransaction($event) : submitTrade($event)"
             @cancel="cancelTransactionEdit"
           />
@@ -3940,6 +3956,7 @@ onUnmounted(() => {
               :dividend="editingCashDividend"
               :saving="savingCashDividend || authLoading || dataLoading"
               :error="cashDividendError"
+              :minimum-date="initialPortfolioDate"
               @save="editingCashDividend ? updateCashDividend($event) : submitCashDividend($event)"
               @cancel="cancelCashDividendEdit"
             />
@@ -4925,6 +4942,36 @@ onUnmounted(() => {
       margin: 0;
       color: var(--muted);
       font-size: 11px;
+    }
+
+    .initial-portfolio-notice {
+      display: grid;
+      gap: 4px;
+      padding: 10px 12px;
+      border-left: 3px solid var(--terracotta);
+      background: var(--terracotta-soft);
+      color: var(--muted);
+      font-size: 10px;
+      line-height: 1.6;
+    }
+
+    .initial-portfolio-notice strong {
+      color: var(--ink);
+      font-size: 11px;
+    }
+
+    .initial-date-field {
+      max-width: 280px;
+    }
+
+    .initial-date-field input {
+      min-height: 36px;
+      padding: 0 10px;
+      border: 1px solid var(--line);
+      border-radius: 3px;
+      color: var(--ink);
+      background: var(--paper);
+      font: inherit;
     }
 
     .initial-portfolio-summary {

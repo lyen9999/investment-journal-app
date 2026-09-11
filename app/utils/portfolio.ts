@@ -50,6 +50,27 @@ export interface TradeDraft {
   occurredAt: string
 }
 
+export function dateInTaipei(value: string | Date): string {
+  const date = value instanceof Date ? value : new Date(value)
+  if (!Number.isFinite(date.getTime())) return ''
+  return new Intl.DateTimeFormat('en-CA', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    timeZone: 'Asia/Taipei',
+  }).format(date)
+}
+
+export function validateInitialDate(value: string, now = new Date()): string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    throw new Error('起算日期格式無效')
+  }
+  const date = new Date(`${value}T00:00:00.000Z`)
+  if (date.toISOString().slice(0, 10) !== value) throw new Error('起算日期格式無效')
+  if (value > dateInTaipei(now)) throw new Error('起算日期不能晚於今天')
+  return value
+}
+
 export interface CashDividend {
   id: string
   market: Market
@@ -321,7 +342,7 @@ export function applyCashDividend(
 export function calculateRealizedPnl(
   initialPortfolio: PortfolioState,
   transactions: TransactionRecord[],
-  baselineAt?: string,
+  baselineAt?: string | null,
 ): RealizedPnlReport {
   const totals: Record<Currency, RealizedPnlTotal> = {
     TWD: emptyRealizedPnlTotal('TWD'),
@@ -329,10 +350,9 @@ export function calculateRealizedPnl(
   }
   const entries: RealizedPnlEntry[] = []
   let currentPortfolio = initialPortfolio
-  const baselineTimestamp = baselineAt ? Date.parse(baselineAt) : null
 
   for (const transaction of orderedActiveTransactions(transactions)) {
-    if (baselineTimestamp !== null && Date.parse(transaction.occurredAt) < baselineTimestamp) continue
+    if (isBeforeBaseline(transaction.occurredAt, baselineAt)) continue
 
     const symbol = transaction.symbol.trim().toUpperCase()
     if (transaction.side === 'sell') {
@@ -397,12 +417,15 @@ export function replayTrades(
   initialPortfolio: PortfolioState,
   transactions: TransactionRecord[],
   cashDividends: CashDividend[] = [],
+  baselineAt?: string | null,
 ): PortfolioState {
   const events = [
     ...orderedActiveTransactions(transactions)
+      .filter((transaction) => !isBeforeBaseline(transaction.occurredAt, baselineAt))
       .map((transaction) => ({ kind: 'trade' as const, event: transaction })),
     ...cashDividends
       .filter((dividend) => dividend.status !== 'superseded' && dividend.status !== 'voided')
+      .filter((dividend) => !isBeforeBaseline(dividend.occurredAt, baselineAt))
       .map((dividend) => ({ kind: 'cash_dividend' as const, event: dividend })),
   ].sort((left, right) =>
     left.event.occurredAt.localeCompare(right.event.occurredAt) ||
@@ -444,6 +467,15 @@ function emptyRealizedPnlTotal(currency: Currency): RealizedPnlTotal {
     tax: 0,
     realizedPnl: 0,
     realizedPnlPercent: null,
+  }
+}
+
+export function assertTradeAtOrAfterBaseline(
+  occurredAt: string,
+  baselineAt?: string | null,
+): void {
+  if (isBeforeBaseline(occurredAt, baselineAt)) {
+    throw new Error('交易日期早於投資組合起算時間，請改用觀察筆記。')
   }
 }
 
@@ -559,6 +591,15 @@ function nonNegativeTradeCost(value: number | undefined, label: string): number 
   const cost = value ?? 0
   assertNonNegative(cost, label)
   return cost
+}
+
+function isBeforeBaseline(occurredAt: string, baselineAt: string | null | undefined): boolean {
+  if (!baselineAt) return false
+  if (/^\d{4}-\d{2}-\d{2}$/.test(baselineAt)) return dateInTaipei(occurredAt) < baselineAt
+
+  const eventTimestamp = Date.parse(occurredAt)
+  const baselineTimestamp = Date.parse(baselineAt)
+  return Number.isFinite(eventTimestamp) && Number.isFinite(baselineTimestamp) && eventTimestamp < baselineTimestamp
 }
 
 function isRecord(value: unknown): value is Record<string, any> {

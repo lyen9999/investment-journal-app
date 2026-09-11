@@ -2,7 +2,7 @@ import { isUuid } from './account.ts'
 import { parseAssetSnapshotRow } from './asset-snapshots.ts'
 import type { ExportBundle, ExportRow } from './data-export.ts'
 import { normalizeGoalDraft } from './goals.ts'
-import { parsePortfolioState, replayTrades, type CashDividend, type TransactionRecord } from './portfolio.ts'
+import { dateInTaipei, parsePortfolioState, replayTrades, validateInitialDate, type CashDividend, type TransactionRecord } from './portfolio.ts'
 import { parseWatchConditionRow } from './watch-conditions.ts'
 
 export interface ImportPreview {
@@ -53,11 +53,11 @@ export function parseImportBackup(
   const conclusions = requireRows(data.dailyAiConclusions, '每日 AI 結論')
   const journals = requireRows(data.journalEntries, '投資筆記')
 
-  const initialState = validatePortfolio(portfolio, trades, cashDividends)
+  const initialState = validatePortfolio(portfolio, trades, cashDividends, now)
   validateTrades(trades, now)
   validateCashDividends(cashDividends, now)
-  validateLedgerReplay(initialState, trades, cashDividends)
   validateBaselines(baselines, portfolio, initialState)
+  validateLedgerReplay(initialState, trades, cashDividends, importBaselineDate(portfolio, baselines))
   validateLedgerSnapshots(ledgerSnapshots, portfolio, initialState, trades, cashDividends)
   validateGoals(goals)
   validateWatchConditions(watchConditions)
@@ -86,7 +86,7 @@ export function parseImportBackup(
   }
 }
 
-function validatePortfolio(portfolio: ExportRow | null, trades: ExportRow[], cashDividends: ExportRow[]) {
+function validatePortfolio(portfolio: ExportRow | null, trades: ExportRow[], cashDividends: ExportRow[], now: Date) {
   if (!portfolio) {
     if (trades.length > 0 || cashDividends.length > 0) throw new Error('沒有投資組合時不能匯入投組資料。')
     return null
@@ -98,6 +98,9 @@ function validatePortfolio(portfolio: ExportRow | null, trades: ExportRow[], cas
   const initialState = portfolio.initial_state === null || portfolio.initial_state === undefined
     ? null
     : parsePortfolio(portfolio.initial_state, '起算資產')
+  if (portfolio.initial_date !== null && portfolio.initial_date !== undefined) {
+    validateInitialDate(String(portfolio.initial_date), now)
+  }
   if (portfolio.state !== null && portfolio.state !== undefined) parsePortfolio(portfolio.state, '目前投資組合')
   validateVersion(portfolio.ledger_version, '投組資料版本', true)
   validateVersion(portfolio.initial_version, '起算資產版本', true)
@@ -180,7 +183,7 @@ function validateCashDividends(rows: ExportRow[], now: Date): void {
   }
 }
 
-function validateLedgerReplay(initialState: ReturnType<typeof parsePortfolio> | null, trades: ExportRow[], cashDividends: ExportRow[]): void {
+function validateLedgerReplay(initialState: ReturnType<typeof parsePortfolio> | null, trades: ExportRow[], cashDividends: ExportRow[], baselineAt?: string): void {
   if (!initialState) return
   const activeTrades: TransactionRecord[] = trades
     .filter((trade) => trade.status === 'active')
@@ -211,10 +214,21 @@ function validateLedgerReplay(initialState: ReturnType<typeof parsePortfolio> | 
       status: 'active',
     }))
   try {
-    replayTrades(initialState, activeTrades, activeDividends)
+    replayTrades(initialState, activeTrades, activeDividends, baselineAt)
   } catch (error) {
     throw new Error(`交易資料無法重算：${error instanceof Error ? error.message : '資料內容不一致'}。`)
   }
+}
+
+function importBaselineDate(portfolio: ExportRow | null, baselines: ExportRow[]): string | undefined {
+  if (!portfolio) return undefined
+  if (typeof portfolio.initial_date === 'string') return portfolio.initial_date
+
+  const version = Number(portfolio.initial_version)
+  const baseline = baselines.find((row) => Number(row.version) === version)
+    ?? [...baselines].sort((left, right) => Number(right.version) - Number(left.version))[0]
+  if (typeof baseline?.initial_date === 'string') return baseline.initial_date
+  return typeof baseline?.created_at === 'string' ? dateInTaipei(baseline.created_at) : undefined
 }
 
 function validateBaselines(rows: ExportRow[], portfolio: ExportRow | null, initialState: ReturnType<typeof parsePortfolio> | null): void {
@@ -226,6 +240,7 @@ function validateBaselines(rows: ExportRow[], portfolio: ExportRow | null, initi
     if (versions.has(version)) throw new Error('起算資產版本不可重複。')
     versions.add(version)
     parsePortfolio(row.state, '起算資產版本')
+    if (row.initial_date !== null && row.initial_date !== undefined) validateDateOnly(row.initial_date, '起算日期')
     requireTimestamp(row.created_at, '起算資產版本建立時間')
   }
   if (initialState && rows.length === 0) throw new Error('缺少起算資產版本。')

@@ -6,10 +6,12 @@ const props = withDefaults(defineProps<{
   dividend: CashDividend | null
   saving: boolean
   error: string
+  minimumDate?: string | null
 }>(), {
   dividend: null,
   saving: false,
   error: '',
+  minimumDate: null,
 })
 
 const emit = defineEmits<{
@@ -25,6 +27,7 @@ const form = reactive({
 })
 
 const currency = computed(() => form.market === 'TW' ? 'TWD' : 'USD')
+const minimumOccurredAt = computed(() => props.minimumDate ? `${props.minimumDate}T00:00` : undefined)
 
 function taipeiDateTimeInput(value: string): string {
   const values = new Intl.DateTimeFormat('en-CA', {
@@ -80,7 +83,7 @@ watch(() => props.dividend, resetForm, { immediate: true })
     </div>
     <div class="trade-field">
       <label for="cash-dividend-occurred-at">什麼時候入帳？</label>
-      <input id="cash-dividend-occurred-at" v-model="form.occurredAt" type="datetime-local" required>
+      <input id="cash-dividend-occurred-at" v-model="form.occurredAt" type="datetime-local" :min="minimumOccurredAt" required>
     </div>
     <p class="trade-form-note">請輸入實際入帳總額；不自動推估每股股利、稅額或券商規則。</p>
     <p v-if="props.error" class="form-message form-message-error" role="alert">{{ props.error }}</p>
