@@ -284,6 +284,8 @@ create table if not exists public.trades (
   symbol text not null check (char_length(trim(symbol)) > 0),
   quantity numeric(20, 4) not null check (quantity > 0),
   price numeric(20, 4) not null check (price > 0),
+  fee numeric(20, 2) not null default 0 check (fee >= 0),
+  tax numeric(20, 2) not null default 0 check (tax >= 0),
   currency text not null check (currency in ('TWD', 'USD')),
   occurred_at timestamptz not null default now(),
   created_at timestamptz not null default now(),
@@ -293,6 +295,25 @@ create table if not exists public.trades (
   previous_version_id uuid references public.trades(id) on delete set null,
   voided_at timestamptz,
   void_reason text
+);
+
+create table if not exists public.cash_dividends (
+  id uuid primary key default gen_random_uuid(),
+  portfolio_id uuid not null references public.portfolios(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  market text not null check (market in ('TW', 'US')),
+  symbol text not null check (char_length(trim(symbol)) > 0),
+  amount numeric(20, 2) not null check (amount > 0),
+  currency text not null check (currency in ('TWD', 'USD')),
+  occurred_at timestamptz not null default now(),
+  created_at timestamptz not null default now(),
+  transaction_group_id uuid not null default gen_random_uuid(),
+  version integer not null default 1 check (version > 0),
+  status text not null default 'active' check (status in ('active', 'superseded', 'voided')),
+  previous_version_id uuid references public.cash_dividends(id) on delete set null,
+  voided_at timestamptz,
+  void_reason text,
+  check ((market = 'TW' and currency = 'TWD') or (market = 'US' and currency = 'USD'))
 );
 
 create index if not exists trades_portfolio_occurred_at_idx
@@ -325,6 +346,26 @@ alter table public.trades
 alter table public.trades
   add column if not exists void_reason text;
 
+alter table public.trades
+  add column if not exists fee numeric(20, 2) not null default 0;
+
+alter table public.trades
+  add column if not exists tax numeric(20, 2) not null default 0;
+
+update public.trades
+set fee = 0
+where fee is null;
+
+update public.trades
+set tax = 0
+where tax is null;
+
+alter table public.trades
+  alter column fee set default 0,
+  alter column fee set not null,
+  alter column tax set default 0,
+  alter column tax set not null;
+
 do $$
 begin
   if not exists (
@@ -345,6 +386,26 @@ begin
   ) then
     alter table public.trades
       add constraint trades_status_valid_check check (status in ('active', 'superseded', 'voided'));
+  end if;
+
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'trades_fee_non_negative_check'
+      and conrelid = 'public.trades'::regclass
+  ) then
+    alter table public.trades
+      add constraint trades_fee_non_negative_check check (fee >= 0);
+  end if;
+
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'trades_tax_non_negative_check'
+      and conrelid = 'public.trades'::regclass
+  ) then
+    alter table public.trades
+      add constraint trades_tax_non_negative_check check (tax >= 0);
   end if;
 end $$;
 
@@ -380,7 +441,8 @@ where initial_state is not null
 update public.portfolios as portfolio
 set ledger_version = greatest(
   portfolio.initial_version,
-  coalesce((select max(trade.version) from public.trades as trade where trade.portfolio_id = portfolio.id), 0)
+  coalesce((select max(trade.version) from public.trades as trade where trade.portfolio_id = portfolio.id), 0),
+  coalesce((select max(dividend.version) from public.cash_dividends as dividend where dividend.portfolio_id = portfolio.id), 0)
 )
 where portfolio.ledger_version = 0;
 
@@ -396,6 +458,19 @@ create unique index if not exists trades_one_active_version_idx
 
 create index if not exists trades_portfolio_status_occurred_at_idx
   on public.trades (portfolio_id, status, occurred_at desc, created_at desc);
+
+create index if not exists cash_dividends_portfolio_occurred_at_id_idx
+  on public.cash_dividends (portfolio_id, occurred_at desc, id desc);
+
+create unique index if not exists cash_dividends_group_version_idx
+  on public.cash_dividends (transaction_group_id, version);
+
+create unique index if not exists cash_dividends_one_active_version_idx
+  on public.cash_dividends (transaction_group_id)
+  where status = 'active';
+
+create index if not exists cash_dividends_portfolio_status_occurred_at_idx
+  on public.cash_dividends (portfolio_id, status, occurred_at desc, created_at desc);
 
 create table if not exists public.portfolio_baseline_versions (
   id uuid primary key default gen_random_uuid(),
@@ -422,12 +497,37 @@ create table if not exists public.portfolio_ledger_snapshots (
   user_id uuid not null references auth.users(id) on delete cascade,
   ledger_version bigint not null check (ledger_version > 0),
   baseline_version bigint not null check (baseline_version > 0),
-  event_type text not null check (event_type in ('baseline_set', 'baseline_corrected', 'trade_created', 'trade_edited', 'trade_voided', 'trade_restored')),
+  event_type text not null check (event_type in ('baseline_set', 'baseline_corrected', 'trade_created', 'trade_edited', 'trade_voided', 'trade_restored', 'cash_dividend_created', 'cash_dividend_edited', 'cash_dividend_voided', 'cash_dividend_restored')),
   trade_id uuid references public.trades(id) on delete set null,
+  cash_dividend_id uuid references public.cash_dividends(id) on delete set null,
   state jsonb not null,
   created_at timestamptz not null default now(),
   unique (portfolio_id, ledger_version)
 );
+
+alter table public.portfolio_ledger_snapshots
+  add column if not exists cash_dividend_id uuid;
+
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'portfolio_ledger_snapshots_cash_dividend_id_fkey'
+      and conrelid = 'public.portfolio_ledger_snapshots'::regclass
+  ) then
+    alter table public.portfolio_ledger_snapshots
+      add constraint portfolio_ledger_snapshots_cash_dividend_id_fkey
+      foreign key (cash_dividend_id) references public.cash_dividends(id) on delete set null;
+  end if;
+end $$;
+
+alter table public.portfolio_ledger_snapshots
+  drop constraint if exists portfolio_ledger_snapshots_event_type_check;
+
+alter table public.portfolio_ledger_snapshots
+  add constraint portfolio_ledger_snapshots_event_type_check
+  check (event_type in ('baseline_set', 'baseline_corrected', 'trade_created', 'trade_edited', 'trade_voided', 'trade_restored', 'cash_dividend_created', 'cash_dividend_edited', 'cash_dividend_voided', 'cash_dividend_restored'));
 
 create index if not exists portfolio_ledger_snapshots_portfolio_created_idx
   on public.portfolio_ledger_snapshots (portfolio_id, created_at desc);
@@ -435,8 +535,12 @@ create index if not exists portfolio_ledger_snapshots_portfolio_created_idx
 create index if not exists portfolio_ledger_snapshots_trade_idx
   on public.portfolio_ledger_snapshots (trade_id);
 
+create index if not exists portfolio_ledger_snapshots_cash_dividend_idx
+  on public.portfolio_ledger_snapshots (cash_dividend_id);
+
 alter table public.portfolios enable row level security;
 alter table public.trades enable row level security;
+alter table public.cash_dividends enable row level security;
 alter table public.portfolio_baseline_versions enable row level security;
 alter table public.portfolio_ledger_snapshots enable row level security;
 
@@ -447,6 +551,9 @@ grant update (display_currency) on public.portfolios to authenticated;
 
 revoke all on table public.trades from anon, authenticated;
 grant select on public.trades to authenticated;
+
+revoke all on table public.cash_dividends from anon, authenticated;
+grant select on public.cash_dividends to authenticated;
 
 revoke all on table public.portfolio_baseline_versions from anon, authenticated;
 grant select on public.portfolio_baseline_versions to authenticated;
@@ -483,6 +590,18 @@ create policy "Users can read their own trades"
   );
 
 drop policy if exists "Users can create their own trades" on public.trades;
+
+drop policy if exists "Users can read their own cash dividends" on public.cash_dividends;
+create policy "Users can read their own cash dividends"
+  on public.cash_dividends for select to authenticated
+  using (
+    (select auth.uid()) = user_id
+    and exists (
+      select 1 from public.portfolios
+      where portfolios.id = cash_dividends.portfolio_id
+        and portfolios.user_id = (select auth.uid())
+    )
+  );
 
 drop policy if exists "Users can read their own baseline versions" on public.portfolio_baseline_versions;
 create policy "Users can read their own baseline versions"
@@ -541,6 +660,49 @@ begin
 end;
 $$;
 
+create or replace function private.apply_cash_dividend_to_state(
+  p_state jsonb,
+  p_market text,
+  p_symbol text,
+  p_amount numeric,
+  p_currency text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  cash_value numeric;
+  symbol_key text := upper(trim(coalesce(p_symbol, '')));
+begin
+  perform private.validate_portfolio_state(p_state);
+
+  if p_market not in ('TW', 'US') then
+    raise exception '市場無效';
+  end if;
+  if p_currency not in ('TWD', 'USD') then
+    raise exception '股利幣別無效';
+  end if;
+  if (p_market = 'TW' and p_currency <> 'TWD') or (p_market = 'US' and p_currency <> 'USD') then
+    raise exception '市場與股利幣別不一致';
+  end if;
+  if symbol_key = '' or p_amount is null or p_amount <= 0 or p_amount = 'NaN'::numeric then
+    raise exception '現金股利資料無效';
+  end if;
+
+  cash_value := (p_state->'cash'->>p_currency)::numeric;
+  return jsonb_set(
+    p_state,
+    array['cash', p_currency],
+    to_jsonb(cash_value + p_amount),
+    false
+  );
+end;
+$$;
+
+drop function if exists private.apply_trade_to_state(jsonb, text, text, text, numeric, numeric, text);
+
 create or replace function private.apply_trade_to_state(
   p_state jsonb,
   p_side text,
@@ -548,6 +710,8 @@ create or replace function private.apply_trade_to_state(
   p_symbol text,
   p_quantity numeric,
   p_price numeric,
+  p_fee numeric,
+  p_tax numeric,
   p_currency text
 )
 returns jsonb
@@ -564,6 +728,8 @@ declare
   index_value integer;
   cash_value numeric;
   amount numeric;
+  total_cost numeric;
+  net_proceeds numeric;
   old_quantity numeric;
   old_average_cost numeric;
   new_quantity numeric;
@@ -583,6 +749,12 @@ begin
   if symbol_key = '' or p_quantity is null or p_quantity <= 0 or p_price is null or p_price <= 0 then
     raise exception '交易資料無效';
   end if;
+  if p_fee is null or p_fee < 0 or p_fee = 'NaN'::numeric then
+    raise exception '手續費不可小於 0';
+  end if;
+  if p_tax is null or p_tax < 0 or p_tax = 'NaN'::numeric then
+    raise exception '交易稅不可小於 0';
+  end if;
 
   holdings := p_state->'holdings';
   if jsonb_array_length(holdings) > 0 then
@@ -596,10 +768,11 @@ begin
   end if;
 
   amount := p_quantity * p_price;
+  total_cost := amount + p_fee + p_tax;
   cash_value := (p_state->'cash'->>p_currency)::numeric;
 
   if p_side = 'buy' then
-    if cash_value < amount then
+    if cash_value < total_cost then
       raise exception '買入所需現金不足';
     end if;
 
@@ -611,7 +784,7 @@ begin
       old_quantity := (holding->>'quantity')::numeric;
       old_average_cost := (holding->>'averageCost')::numeric;
       new_quantity := old_quantity + p_quantity;
-      new_average_cost := ((old_quantity * old_average_cost) + amount) / new_quantity;
+      new_average_cost := ((old_quantity * old_average_cost) + total_cost) / new_quantity;
       next_state := jsonb_set(
         p_state,
         array['holdings', holding_index::text],
@@ -626,7 +799,7 @@ begin
           'market', p_market,
           'symbol', symbol_key,
           'quantity', p_quantity,
-          'averageCost', p_price,
+          'averageCost', total_cost / p_quantity,
           'currency', p_currency
         )),
         false
@@ -636,7 +809,7 @@ begin
     return jsonb_set(
       next_state,
       array['cash', p_currency],
-      to_jsonb(cash_value - amount),
+      to_jsonb(cash_value - total_cost),
       false
     );
   end if;
@@ -653,12 +826,16 @@ begin
   if p_quantity > old_quantity then
     raise exception '賣出股數不可超過目前持股';
   end if;
+  if p_fee + p_tax > amount then
+    raise exception '手續費與交易稅不可超過成交金額';
+  end if;
 
   new_quantity := old_quantity - p_quantity;
+  net_proceeds := amount - p_fee - p_tax;
   next_state := jsonb_set(
     p_state,
     array['cash', p_currency],
-    to_jsonb(cash_value + amount),
+    to_jsonb(cash_value + net_proceeds),
     false
   );
 
@@ -686,27 +863,73 @@ set search_path = ''
 as $$
 declare
   rebuilt_state jsonb := p_initial_state;
-  trade_row public.trades;
+  event_row record;
 begin
   perform private.validate_portfolio_state(p_initial_state);
 
   -- ponytail: JSONB holdings keep this MVP small; normalize holdings into rows if portfolios become large.
-  for trade_row in
+  for event_row in
     select *
-    from public.trades
-    where portfolio_id = p_portfolio_id
-      and status = 'active'
+    from (
+      select
+        'trade'::text as event_kind,
+        trade_row.occurred_at,
+        trade_row.created_at,
+        trade_row.id,
+        trade_row.side,
+        trade_row.market,
+        trade_row.symbol,
+        trade_row.quantity,
+        trade_row.price,
+        trade_row.fee,
+        trade_row.tax,
+        trade_row.currency,
+        null::numeric as dividend_amount
+      from public.trades as trade_row
+      where trade_row.portfolio_id = p_portfolio_id
+        and trade_row.status = 'active'
+      union all
+      select
+        'cash_dividend'::text as event_kind,
+        dividend_row.occurred_at,
+        dividend_row.created_at,
+        dividend_row.id,
+        null::text as side,
+        dividend_row.market,
+        dividend_row.symbol,
+        null::numeric as quantity,
+        null::numeric as price,
+        null::numeric as fee,
+        null::numeric as tax,
+        dividend_row.currency,
+        dividend_row.amount as dividend_amount
+      from public.cash_dividends as dividend_row
+      where dividend_row.portfolio_id = p_portfolio_id
+        and dividend_row.status = 'active'
+    ) as events
     order by occurred_at asc, created_at asc, id asc
   loop
-    rebuilt_state := private.apply_trade_to_state(
-      rebuilt_state,
-      trade_row.side,
-      trade_row.market,
-      trade_row.symbol,
-      trade_row.quantity,
-      trade_row.price,
-      trade_row.currency
-    );
+    if event_row.event_kind = 'trade' then
+      rebuilt_state := private.apply_trade_to_state(
+        rebuilt_state,
+        event_row.side,
+        event_row.market,
+        event_row.symbol,
+        event_row.quantity,
+        event_row.price,
+        event_row.fee,
+        event_row.tax,
+        event_row.currency
+      );
+    else
+      rebuilt_state := private.apply_cash_dividend_to_state(
+        rebuilt_state,
+        event_row.market,
+        event_row.symbol,
+        event_row.dividend_amount,
+        event_row.currency
+      );
+    end if;
   end loop;
 
   return rebuilt_state;
@@ -714,13 +937,20 @@ end;
 $$;
 
 revoke all on function private.validate_portfolio_state(jsonb) from public, anon, authenticated;
-revoke all on function private.apply_trade_to_state(jsonb, text, text, text, numeric, numeric, text) from public, anon, authenticated;
+revoke all on function private.apply_trade_to_state(jsonb, text, text, text, numeric, numeric, numeric, numeric, text) from public, anon, authenticated;
+revoke all on function private.apply_cash_dividend_to_state(jsonb, text, text, numeric, text) from public, anon, authenticated;
 revoke all on function private.rebuild_portfolio_state(uuid, jsonb) from public, anon, authenticated;
 
 drop function if exists public.save_trade(uuid, text, text, text, numeric, numeric, text, timestamptz, jsonb);
 drop function if exists public.set_initial_portfolio(uuid, jsonb, jsonb);
 drop function if exists public.replace_trade(uuid, uuid, text, text, text, numeric, numeric, text, timestamptz, jsonb);
 drop function if exists public.delete_trade(uuid, uuid, jsonb);
+drop function if exists public.create_trade_version(uuid, text, text, text, numeric, numeric, text, timestamptz, bigint);
+drop function if exists public.edit_trade_version(uuid, uuid, text, text, text, numeric, numeric, text, timestamptz, bigint);
+drop function if exists public.create_cash_dividend_version(uuid, text, text, numeric, text, timestamptz, bigint);
+drop function if exists public.edit_cash_dividend_version(uuid, uuid, text, text, numeric, text, timestamptz, bigint);
+drop function if exists public.void_cash_dividend_version(uuid, uuid, bigint);
+drop function if exists public.restore_cash_dividend_version(uuid, uuid, bigint);
 
 create or replace function public.set_portfolio_baseline(
   p_portfolio_id uuid,
@@ -812,6 +1042,8 @@ create or replace function public.create_trade_version(
   p_symbol text,
   p_quantity numeric,
   p_price numeric,
+  p_fee numeric,
+  p_tax numeric,
   p_currency text,
   p_occurred_at timestamptz,
   p_expected_ledger_version bigint
@@ -851,7 +1083,7 @@ begin
   end if;
 
   insert into public.trades (
-    portfolio_id, user_id, side, market, symbol, quantity, price, currency, occurred_at
+    portfolio_id, user_id, side, market, symbol, quantity, price, fee, tax, currency, occurred_at
   )
   values (
     p_portfolio_id,
@@ -861,6 +1093,8 @@ begin
     upper(trim(p_symbol)),
     p_quantity,
     p_price,
+    p_fee,
+    p_tax,
     p_currency,
     coalesce(p_occurred_at, now())
   )
@@ -905,6 +1139,8 @@ create or replace function public.edit_trade_version(
   p_symbol text,
   p_quantity numeric,
   p_price numeric,
+  p_fee numeric,
+  p_tax numeric,
   p_currency text,
   p_occurred_at timestamptz,
   p_expected_ledger_version bigint
@@ -963,7 +1199,7 @@ begin
   where id = previous_trade.id;
 
   insert into public.trades (
-    portfolio_id, user_id, side, market, symbol, quantity, price, currency,
+    portfolio_id, user_id, side, market, symbol, quantity, price, fee, tax, currency,
     occurred_at, transaction_group_id, version, status, previous_version_id
   )
   values (
@@ -974,6 +1210,8 @@ begin
     upper(trim(p_symbol)),
     p_quantity,
     p_price,
+    p_fee,
+    p_tax,
     p_currency,
     coalesce(p_occurred_at, now()),
     previous_trade.transaction_group_id,
@@ -1154,7 +1392,7 @@ begin
   where id = previous_trade.id;
 
   insert into public.trades (
-    portfolio_id, user_id, side, market, symbol, quantity, price, currency,
+    portfolio_id, user_id, side, market, symbol, quantity, price, fee, tax, currency,
     occurred_at, transaction_group_id, version, status, previous_version_id
   )
   values (
@@ -1165,6 +1403,8 @@ begin
     previous_trade.symbol,
     previous_trade.quantity,
     previous_trade.price,
+    previous_trade.fee,
+    previous_trade.tax,
     previous_trade.currency,
     previous_trade.occurred_at,
     previous_trade.transaction_group_id,
@@ -1206,16 +1446,445 @@ begin
 end;
 $$;
 
+create or replace function public.create_cash_dividend_version(
+  p_portfolio_id uuid,
+  p_market text,
+  p_symbol text,
+  p_amount numeric,
+  p_currency text,
+  p_occurred_at timestamptz,
+  p_expected_ledger_version bigint
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  current_portfolio public.portfolios;
+  saved_dividend public.cash_dividends;
+  next_state jsonb;
+  next_ledger_version bigint;
+begin
+  if (select auth.uid()) is null then
+    raise exception 'Authentication required';
+  end if;
+  if not public.is_active_account() then
+    raise exception 'Account is disabled';
+  end if;
+  if p_expected_ledger_version is null then
+    raise exception '缺少資料版本';
+  end if;
+
+  select * into current_portfolio
+  from public.portfolios
+  where id = p_portfolio_id
+    and user_id = (select auth.uid())
+  for update;
+
+  if current_portfolio.initial_state is null then
+    raise exception 'Portfolio not found or starting assets are not set';
+  end if;
+  if current_portfolio.ledger_version <> p_expected_ledger_version then
+    raise exception '資料已在其他裝置更新，請重新載入後再試' using errcode = '40001';
+  end if;
+  if coalesce(p_market, '') not in ('TW', 'US') then
+    raise exception '市場無效';
+  end if;
+  if coalesce(p_currency, '') not in ('TWD', 'USD')
+    or (p_market = 'TW' and p_currency <> 'TWD')
+    or (p_market = 'US' and p_currency <> 'USD') then
+    raise exception '市場與股利幣別不一致';
+  end if;
+  if coalesce(char_length(trim(p_symbol)), 0) = 0
+    or p_amount is null or p_amount <= 0 or p_amount = 'NaN'::numeric then
+    raise exception '現金股利資料無效';
+  end if;
+  if coalesce(p_occurred_at, now()) > now() then
+    raise exception '股利入帳日期不能晚於現在';
+  end if;
+
+  insert into public.cash_dividends (
+    portfolio_id, user_id, market, symbol, amount, currency, occurred_at
+  )
+  values (
+    p_portfolio_id,
+    (select auth.uid()),
+    p_market,
+    upper(trim(p_symbol)),
+    p_amount,
+    p_currency,
+    coalesce(p_occurred_at, now())
+  )
+  returning * into saved_dividend;
+
+  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state);
+  next_ledger_version := current_portfolio.ledger_version + 1;
+
+  update public.portfolios
+  set state = next_state,
+      ledger_version = next_ledger_version,
+      updated_at = now()
+  where id = p_portfolio_id;
+
+  insert into public.portfolio_ledger_snapshots (
+    portfolio_id, user_id, ledger_version, baseline_version, event_type, cash_dividend_id, state
+  )
+  values (
+    p_portfolio_id,
+    (select auth.uid()),
+    next_ledger_version,
+    current_portfolio.initial_version,
+    'cash_dividend_created',
+    saved_dividend.id,
+    next_state
+  );
+
+  return jsonb_build_object(
+    'cash_dividend', to_jsonb(saved_dividend),
+    'state', next_state,
+    'ledger_version', next_ledger_version,
+    'initial_version', current_portfolio.initial_version
+  );
+end;
+$$;
+
+create or replace function public.edit_cash_dividend_version(
+  p_portfolio_id uuid,
+  p_cash_dividend_id uuid,
+  p_market text,
+  p_symbol text,
+  p_amount numeric,
+  p_currency text,
+  p_occurred_at timestamptz,
+  p_expected_ledger_version bigint
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  current_portfolio public.portfolios;
+  previous_dividend public.cash_dividends;
+  saved_dividend public.cash_dividends;
+  next_state jsonb;
+  next_ledger_version bigint;
+begin
+  if (select auth.uid()) is null then
+    raise exception 'Authentication required';
+  end if;
+  if not public.is_active_account() then
+    raise exception 'Account is disabled';
+  end if;
+  if p_expected_ledger_version is null then
+    raise exception '缺少資料版本';
+  end if;
+
+  select * into current_portfolio
+  from public.portfolios
+  where id = p_portfolio_id
+    and user_id = (select auth.uid())
+  for update;
+
+  if not found or current_portfolio.initial_state is null then
+    raise exception 'Portfolio not found or starting assets are not set';
+  end if;
+  if current_portfolio.ledger_version <> p_expected_ledger_version then
+    raise exception '資料已在其他裝置更新，請重新載入後再試' using errcode = '40001';
+  end if;
+  if coalesce(p_market, '') not in ('TW', 'US') then
+    raise exception '市場無效';
+  end if;
+  if coalesce(p_currency, '') not in ('TWD', 'USD')
+    or (p_market = 'TW' and p_currency <> 'TWD')
+    or (p_market = 'US' and p_currency <> 'USD') then
+    raise exception '市場與股利幣別不一致';
+  end if;
+  if coalesce(char_length(trim(p_symbol)), 0) = 0
+    or p_amount is null or p_amount <= 0 or p_amount = 'NaN'::numeric then
+    raise exception '現金股利資料無效';
+  end if;
+  if coalesce(p_occurred_at, now()) > now() then
+    raise exception '股利入帳日期不能晚於現在';
+  end if;
+
+  select * into previous_dividend
+  from public.cash_dividends
+  where id = p_cash_dividend_id
+    and portfolio_id = p_portfolio_id
+    and user_id = (select auth.uid())
+  for update;
+
+  if not found then
+    raise exception 'Cash dividend not found';
+  end if;
+  if previous_dividend.status <> 'active' then
+    raise exception '只有有效的現金股利可以編輯';
+  end if;
+
+  update public.cash_dividends
+  set status = 'superseded'
+  where id = previous_dividend.id;
+
+  insert into public.cash_dividends (
+    portfolio_id, user_id, market, symbol, amount, currency, occurred_at,
+    transaction_group_id, version, status, previous_version_id
+  )
+  values (
+    p_portfolio_id,
+    (select auth.uid()),
+    p_market,
+    upper(trim(p_symbol)),
+    p_amount,
+    p_currency,
+    coalesce(p_occurred_at, now()),
+    previous_dividend.transaction_group_id,
+    previous_dividend.version + 1,
+    'active',
+    previous_dividend.id
+  )
+  returning * into saved_dividend;
+
+  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state);
+  next_ledger_version := current_portfolio.ledger_version + 1;
+
+  update public.portfolios
+  set state = next_state,
+      ledger_version = next_ledger_version,
+      updated_at = now()
+  where id = p_portfolio_id;
+
+  insert into public.portfolio_ledger_snapshots (
+    portfolio_id, user_id, ledger_version, baseline_version, event_type, cash_dividend_id, state
+  )
+  values (
+    p_portfolio_id,
+    (select auth.uid()),
+    next_ledger_version,
+    current_portfolio.initial_version,
+    'cash_dividend_edited',
+    saved_dividend.id,
+    next_state
+  );
+
+  return jsonb_build_object(
+    'cash_dividend', to_jsonb(saved_dividend),
+    'previous_cash_dividend_id', previous_dividend.id,
+    'state', next_state,
+    'ledger_version', next_ledger_version,
+    'initial_version', current_portfolio.initial_version
+  );
+end;
+$$;
+
+create or replace function public.void_cash_dividend_version(
+  p_portfolio_id uuid,
+  p_cash_dividend_id uuid,
+  p_expected_ledger_version bigint
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  current_portfolio public.portfolios;
+  saved_dividend public.cash_dividends;
+  next_state jsonb;
+  next_ledger_version bigint;
+begin
+  if (select auth.uid()) is null then
+    raise exception 'Authentication required';
+  end if;
+  if not public.is_active_account() then
+    raise exception 'Account is disabled';
+  end if;
+  if p_expected_ledger_version is null then
+    raise exception '缺少資料版本';
+  end if;
+
+  select * into current_portfolio
+  from public.portfolios
+  where id = p_portfolio_id
+    and user_id = (select auth.uid())
+  for update;
+
+  if not found or current_portfolio.initial_state is null then
+    raise exception 'Portfolio not found or starting assets are not set';
+  end if;
+  if current_portfolio.ledger_version <> p_expected_ledger_version then
+    raise exception '資料已在其他裝置更新，請重新載入後再試' using errcode = '40001';
+  end if;
+
+  update public.cash_dividends
+  set status = 'voided',
+      voided_at = now()
+  where id = p_cash_dividend_id
+    and portfolio_id = p_portfolio_id
+    and user_id = (select auth.uid())
+    and status = 'active'
+  returning * into saved_dividend;
+
+  if not found then
+    raise exception '找不到有效現金股利';
+  end if;
+
+  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state);
+  next_ledger_version := current_portfolio.ledger_version + 1;
+
+  update public.portfolios
+  set state = next_state,
+      ledger_version = next_ledger_version,
+      updated_at = now()
+  where id = p_portfolio_id;
+
+  insert into public.portfolio_ledger_snapshots (
+    portfolio_id, user_id, ledger_version, baseline_version, event_type, cash_dividend_id, state
+  )
+  values (
+    p_portfolio_id,
+    (select auth.uid()),
+    next_ledger_version,
+    current_portfolio.initial_version,
+    'cash_dividend_voided',
+    saved_dividend.id,
+    next_state
+  );
+
+  return jsonb_build_object(
+    'cash_dividend', to_jsonb(saved_dividend),
+    'state', next_state,
+    'ledger_version', next_ledger_version,
+    'initial_version', current_portfolio.initial_version
+  );
+end;
+$$;
+
+create or replace function public.restore_cash_dividend_version(
+  p_portfolio_id uuid,
+  p_cash_dividend_id uuid,
+  p_expected_ledger_version bigint
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  current_portfolio public.portfolios;
+  previous_dividend public.cash_dividends;
+  saved_dividend public.cash_dividends;
+  next_state jsonb;
+  next_ledger_version bigint;
+begin
+  if (select auth.uid()) is null then
+    raise exception 'Authentication required';
+  end if;
+  if not public.is_active_account() then
+    raise exception 'Account is disabled';
+  end if;
+  if p_expected_ledger_version is null then
+    raise exception '缺少資料版本';
+  end if;
+
+  select * into current_portfolio
+  from public.portfolios
+  where id = p_portfolio_id
+    and user_id = (select auth.uid())
+  for update;
+
+  if not found or current_portfolio.initial_state is null then
+    raise exception 'Portfolio not found or starting assets are not set';
+  end if;
+  if current_portfolio.ledger_version <> p_expected_ledger_version then
+    raise exception '資料已在其他裝置更新，請重新載入後再試' using errcode = '40001';
+  end if;
+
+  select * into previous_dividend
+  from public.cash_dividends
+  where id = p_cash_dividend_id
+    and portfolio_id = p_portfolio_id
+    and user_id = (select auth.uid())
+  for update;
+
+  if not found or previous_dividend.status <> 'voided' then
+    raise exception '只有已作廢現金股利可以恢復';
+  end if;
+
+  update public.cash_dividends
+  set status = 'superseded'
+  where id = previous_dividend.id;
+
+  insert into public.cash_dividends (
+    portfolio_id, user_id, market, symbol, amount, currency, occurred_at,
+    transaction_group_id, version, status, previous_version_id
+  )
+  values (
+    p_portfolio_id,
+    (select auth.uid()),
+    previous_dividend.market,
+    previous_dividend.symbol,
+    previous_dividend.amount,
+    previous_dividend.currency,
+    previous_dividend.occurred_at,
+    previous_dividend.transaction_group_id,
+    previous_dividend.version + 1,
+    'active',
+    previous_dividend.id
+  )
+  returning * into saved_dividend;
+
+  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state);
+  next_ledger_version := current_portfolio.ledger_version + 1;
+
+  update public.portfolios
+  set state = next_state,
+      ledger_version = next_ledger_version,
+      updated_at = now()
+  where id = p_portfolio_id;
+
+  insert into public.portfolio_ledger_snapshots (
+    portfolio_id, user_id, ledger_version, baseline_version, event_type, cash_dividend_id, state
+  )
+  values (
+    p_portfolio_id,
+    (select auth.uid()),
+    next_ledger_version,
+    current_portfolio.initial_version,
+    'cash_dividend_restored',
+    saved_dividend.id,
+    next_state
+  );
+
+  return jsonb_build_object(
+    'cash_dividend', to_jsonb(saved_dividend),
+    'previous_cash_dividend_id', previous_dividend.id,
+    'state', next_state,
+    'ledger_version', next_ledger_version,
+    'initial_version', current_portfolio.initial_version
+  );
+end;
+$$;
+
 revoke all on function public.set_portfolio_baseline(uuid, jsonb, bigint) from public, anon, authenticated;
-revoke all on function public.create_trade_version(uuid, text, text, text, numeric, numeric, text, timestamptz, bigint) from public, anon, authenticated;
-revoke all on function public.edit_trade_version(uuid, uuid, text, text, text, numeric, numeric, text, timestamptz, bigint) from public, anon, authenticated;
+revoke all on function public.create_trade_version(uuid, text, text, text, numeric, numeric, numeric, numeric, text, timestamptz, bigint) from public, anon, authenticated;
+revoke all on function public.edit_trade_version(uuid, uuid, text, text, text, numeric, numeric, numeric, numeric, text, timestamptz, bigint) from public, anon, authenticated;
 revoke all on function public.void_trade_version(uuid, uuid, bigint) from public, anon, authenticated;
 revoke all on function public.restore_trade_version(uuid, uuid, bigint) from public, anon, authenticated;
+revoke all on function public.create_cash_dividend_version(uuid, text, text, numeric, text, timestamptz, bigint) from public, anon, authenticated;
+revoke all on function public.edit_cash_dividend_version(uuid, uuid, text, text, numeric, text, timestamptz, bigint) from public, anon, authenticated;
+revoke all on function public.void_cash_dividend_version(uuid, uuid, bigint) from public, anon, authenticated;
+revoke all on function public.restore_cash_dividend_version(uuid, uuid, bigint) from public, anon, authenticated;
 grant execute on function public.set_portfolio_baseline(uuid, jsonb, bigint) to authenticated;
-grant execute on function public.create_trade_version(uuid, text, text, text, numeric, numeric, text, timestamptz, bigint) to authenticated;
-grant execute on function public.edit_trade_version(uuid, uuid, text, text, text, numeric, numeric, text, timestamptz, bigint) to authenticated;
+grant execute on function public.create_trade_version(uuid, text, text, text, numeric, numeric, numeric, numeric, text, timestamptz, bigint) to authenticated;
+grant execute on function public.edit_trade_version(uuid, uuid, text, text, text, numeric, numeric, numeric, numeric, text, timestamptz, bigint) to authenticated;
 grant execute on function public.void_trade_version(uuid, uuid, bigint) to authenticated;
 grant execute on function public.restore_trade_version(uuid, uuid, bigint) to authenticated;
+grant execute on function public.create_cash_dividend_version(uuid, text, text, numeric, text, timestamptz, bigint) to authenticated;
+grant execute on function public.edit_cash_dividend_version(uuid, uuid, text, text, numeric, text, timestamptz, bigint) to authenticated;
+grant execute on function public.void_cash_dividend_version(uuid, uuid, bigint) to authenticated;
+grant execute on function public.restore_cash_dividend_version(uuid, uuid, bigint) to authenticated;
 
 create table if not exists public.goals (
   id uuid primary key default gen_random_uuid(),
@@ -1835,6 +2504,19 @@ create policy "Users can create their own trades"
     )
   );
 
+drop policy if exists "Users can read their own cash dividends" on public.cash_dividends;
+create policy "Users can read their own cash dividends"
+  on public.cash_dividends for select to authenticated
+  using (
+    (select auth.uid()) = user_id
+    and public.is_active_account()
+    and exists (
+      select 1 from public.portfolios
+      where portfolios.id = cash_dividends.portfolio_id
+        and portfolios.user_id = (select auth.uid())
+    )
+  );
+
 drop policy if exists "Users can read their own goals" on public.goals;
 create policy "Users can read their own goals"
   on public.goals for select to authenticated
@@ -1945,6 +2627,7 @@ declare
   imported_ledger_version bigint := 0;
   max_baseline_version bigint := 0;
   max_ledger_version bigint := 0;
+  cash_dividend_rows jsonb := coalesce(p_backup->'data'->'cashDividends', '[]'::jsonb);
   row_data record;
 begin
   if current_user_id is null then
@@ -1963,6 +2646,10 @@ begin
   end if;
   if coalesce(jsonb_typeof(p_backup->'data'), '') <> 'object' then
     raise exception '備份資料格式無效';
+  end if;
+  if p_backup->'data' ? 'cashDividends'
+    and coalesce(jsonb_typeof(p_backup->'data'->'cashDividends'), '') <> 'array' then
+    raise exception '現金股利資料清單格式無效';
   end if;
   if coalesce(jsonb_typeof(p_backup->'data'->'trades'), '') <> 'array'
     or coalesce(jsonb_typeof(p_backup->'data'->'portfolioBaselineVersions'), '') <> 'array'
@@ -2000,6 +2687,7 @@ begin
       or current_portfolio.initial_version <> 0
       or current_portfolio.ledger_version <> 0
       or exists (select 1 from public.trades where portfolio_id = current_portfolio.id)
+      or exists (select 1 from public.cash_dividends where portfolio_id = current_portfolio.id)
       or exists (select 1 from public.portfolio_baseline_versions where portfolio_id = current_portfolio.id)
       or exists (select 1 from public.portfolio_ledger_snapshots where portfolio_id = current_portfolio.id) then
       raise exception '目前投資組合不是空白，匯入不會合併或覆蓋';
@@ -2014,6 +2702,7 @@ begin
     or exists (select 1 from public.daily_ai_conclusions where user_id = current_user_id)
     or exists (select 1 from public.journal_entries where user_id = current_user_id)
     or exists (select 1 from public.trades where user_id = current_user_id)
+    or exists (select 1 from public.cash_dividends where user_id = current_user_id)
     or exists (select 1 from public.portfolio_baseline_versions where user_id = current_user_id)
     or exists (select 1 from public.portfolio_ledger_snapshots where user_id = current_user_id) then
     raise exception '帳號已有個人資料，匯入不會合併或覆蓋';
@@ -2021,6 +2710,7 @@ begin
 
   if backup_portfolio is null
     and (jsonb_array_length(p_backup->'data'->'trades') > 0
+      or jsonb_array_length(cash_dividend_rows) > 0
       or jsonb_array_length(p_backup->'data'->'portfolioBaselineVersions') > 0
       or jsonb_array_length(p_backup->'data'->'portfolioLedgerSnapshots') > 0) then
     raise exception '沒有投資組合時不能匯入投組資料';
@@ -2048,6 +2738,7 @@ begin
     end if;
     if imported_initial_state is null
       and (jsonb_array_length(p_backup->'data'->'trades') > 0
+        or jsonb_array_length(cash_dividend_rows) > 0
         or jsonb_array_length(p_backup->'data'->'portfolioBaselineVersions') > 0
         or jsonb_array_length(p_backup->'data'->'portfolioLedgerSnapshots') > 0) then
       raise exception '沒有起算資產時不能匯入投組歷史';
@@ -2111,7 +2802,7 @@ begin
       raise exception '交易日期不能晚於現在';
     end if;
     insert into public.trades (
-      id, portfolio_id, user_id, side, market, symbol, quantity, price, currency,
+      id, portfolio_id, user_id, side, market, symbol, quantity, price, fee, tax, currency,
       occurred_at, created_at, transaction_group_id, version, status, previous_version_id,
       voided_at, void_reason
     )
@@ -2124,6 +2815,8 @@ begin
       upper(trim(source.symbol)),
       source.quantity,
       source.price,
+      coalesce(source.fee, 0),
+      coalesce(source.tax, 0),
       source.currency,
       source.occurred_at,
       coalesce(source.created_at, now()),
@@ -2135,7 +2828,7 @@ begin
       source.void_reason
     from jsonb_to_recordset(p_backup->'data'->'trades') as source(
       id uuid, side text, market text, symbol text, quantity numeric, price numeric,
-      currency text, occurred_at timestamptz, created_at timestamptz,
+      fee numeric, tax numeric, currency text, occurred_at timestamptz, created_at timestamptz,
       transaction_group_id uuid, version integer, status text,
       previous_version_id uuid, voided_at timestamptz, void_reason text
     );
@@ -2167,6 +2860,74 @@ begin
       and source.previous_version_id is not null;
   end if;
 
+  if jsonb_array_length(cash_dividend_rows) > 0 then
+    if imported_portfolio_id is null or imported_initial_state is null then
+      raise exception '現金股利缺少投資組合起算資產';
+    end if;
+    if exists (
+      select 1
+      from jsonb_to_recordset(cash_dividend_rows) as source(
+        occurred_at timestamptz
+      )
+      where source.occurred_at is null or source.occurred_at > now()
+    ) then
+      raise exception '股利入帳日期不能晚於現在';
+    end if;
+    insert into public.cash_dividends (
+      id, portfolio_id, user_id, market, symbol, amount, currency,
+      occurred_at, created_at, transaction_group_id, version, status, previous_version_id,
+      voided_at, void_reason
+    )
+    select
+      source.id,
+      imported_portfolio_id,
+      current_user_id,
+      source.market,
+      upper(trim(source.symbol)),
+      source.amount,
+      source.currency,
+      source.occurred_at,
+      coalesce(source.created_at, now()),
+      source.transaction_group_id,
+      source.version,
+      source.status,
+      null,
+      source.voided_at,
+      source.void_reason
+    from jsonb_to_recordset(cash_dividend_rows) as source(
+      id uuid, market text, symbol text, amount numeric, currency text,
+      occurred_at timestamptz, created_at timestamptz, transaction_group_id uuid,
+      version integer, status text, previous_version_id uuid, voided_at timestamptz,
+      void_reason text
+    );
+
+    if exists (
+      select 1
+      from jsonb_to_recordset(cash_dividend_rows) as source(
+        id uuid, transaction_group_id uuid, version integer, previous_version_id uuid
+      )
+      where source.previous_version_id is not null
+        and not exists (
+          select 1
+          from public.cash_dividends as previous_dividend
+          where previous_dividend.id = source.previous_version_id
+            and previous_dividend.portfolio_id = imported_portfolio_id
+            and previous_dividend.transaction_group_id = source.transaction_group_id
+            and previous_dividend.version < source.version
+        )
+    ) then
+      raise exception '現金股利版本鏈無效';
+    end if;
+    update public.cash_dividends as target_dividend
+    set previous_version_id = source.previous_version_id
+    from jsonb_to_recordset(cash_dividend_rows) as source(
+      id uuid, previous_version_id uuid
+    )
+    where target_dividend.id = source.id
+      and target_dividend.portfolio_id = imported_portfolio_id
+      and source.previous_version_id is not null;
+  end if;
+
   if imported_portfolio_id is not null and imported_initial_state is not null then
     imported_state := private.rebuild_portfolio_state(imported_portfolio_id, imported_initial_state);
   end if;
@@ -2179,7 +2940,7 @@ begin
       select source.*
       from jsonb_to_recordset(p_backup->'data'->'portfolioLedgerSnapshots') as source(
         id uuid, ledger_version bigint, baseline_version bigint, event_type text,
-        trade_id uuid, state jsonb, created_at timestamptz
+        trade_id uuid, cash_dividend_id uuid, state jsonb, created_at timestamptz
       )
     loop
       perform private.validate_portfolio_state(row_data.state);
@@ -2189,13 +2950,19 @@ begin
       ) then
         raise exception '投組歷史快照的交易不存在';
       end if;
+      if row_data.cash_dividend_id is not null and not exists (
+        select 1 from public.cash_dividends
+        where id = row_data.cash_dividend_id and portfolio_id = imported_portfolio_id
+      ) then
+        raise exception '投組歷史快照的現金股利不存在';
+      end if;
       insert into public.portfolio_ledger_snapshots (
         id, portfolio_id, user_id, ledger_version, baseline_version, event_type,
-        trade_id, state, created_at
+        trade_id, cash_dividend_id, state, created_at
       )
       values (
         row_data.id, imported_portfolio_id, current_user_id, row_data.ledger_version,
-        row_data.baseline_version, row_data.event_type, row_data.trade_id,
+        row_data.baseline_version, row_data.event_type, row_data.trade_id, row_data.cash_dividend_id,
         row_data.state, coalesce(row_data.created_at, now())
       );
     end loop;
@@ -2304,6 +3071,7 @@ begin
   return jsonb_build_object(
     'portfolio_imported', backup_portfolio is not null,
     'trade_count', jsonb_array_length(p_backup->'data'->'trades'),
+    'cash_dividend_count', jsonb_array_length(cash_dividend_rows),
     'goal_count', jsonb_array_length(p_backup->'data'->'goals'),
     'watch_condition_count', jsonb_array_length(p_backup->'data'->'watchConditions'),
     'journal_count', jsonb_array_length(p_backup->'data'->'journalEntries')

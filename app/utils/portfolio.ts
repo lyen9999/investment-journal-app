@@ -23,6 +23,8 @@ export interface Trade {
   quantity: number
   price: number
   currency: Currency
+  fee?: number
+  tax?: number
 }
 
 export interface TransactionRecord extends Trade {
@@ -43,7 +45,66 @@ export interface TradeDraft {
   symbol: string
   quantity: number
   price: number
+  fee: number
+  tax: number
   occurredAt: string
+}
+
+export interface CashDividend {
+  id: string
+  market: Market
+  symbol: string
+  amount: number
+  currency: Currency
+  occurredAt: string
+  createdAt: string
+  status?: TransactionStatus
+  transactionGroupId?: string
+  version?: number
+  previousVersionId?: string | null
+  voidedAt?: string | null
+  voidReason?: string | null
+}
+
+export interface CashDividendDraft {
+  market: Market
+  symbol: string
+  amount: number
+  occurredAt: string
+}
+
+export interface RealizedPnlEntry {
+  id: string
+  createdAt: string
+  market: Market
+  symbol: string
+  quantity: number
+  grossProceeds: number
+  netProceeds: number
+  costBasis: number
+  fee: number
+  tax: number
+  currency: Currency
+  occurredAt: string
+  realizedPnl: number
+  realizedPnlPercent: number
+}
+
+export interface RealizedPnlTotal {
+  currency: Currency
+  entryCount: number
+  grossProceeds: number
+  netProceeds: number
+  costBasis: number
+  fee: number
+  tax: number
+  realizedPnl: number
+  realizedPnlPercent: number | null
+}
+
+export interface RealizedPnlReport {
+  entries: RealizedPnlEntry[]
+  totals: Record<Currency, RealizedPnlTotal>
 }
 
 export interface PortfolioSummaryOptions {
@@ -157,6 +218,8 @@ export function applyTrade(
   const symbol = trade.symbol.trim().toUpperCase()
   assertPositive(trade.quantity, '股數')
   assertPositive(trade.price, '價格')
+  const fee = nonNegativeTradeCost(trade.fee, '手續費')
+  const tax = nonNegativeTradeCost(trade.tax, '交易稅')
 
   const next: PortfolioState = {
     holdings: portfolio.holdings.map((holding) => ({ ...holding })),
@@ -167,26 +230,27 @@ export function applyTrade(
   )
   const holding = holdingIndex === -1 ? undefined : next.holdings[holdingIndex]
   const amount = trade.quantity * trade.price
+  const totalCost = amount + fee + tax
 
   if (trade.side === 'buy') {
-    if ((next.cash[trade.currency] ?? 0) < amount) {
+    if ((next.cash[trade.currency] ?? 0) < totalCost) {
       throw new Error('買入所需現金不足')
     }
     if (holding && holding.currency !== trade.currency) {
       throw new Error('交易幣別與目前持股不一致')
     }
 
-    next.cash[trade.currency] = (next.cash[trade.currency] ?? 0) - amount
+    next.cash[trade.currency] = (next.cash[trade.currency] ?? 0) - totalCost
     if (holding) {
       const oldValue = holding.quantity * holding.averageCost
       holding.quantity += trade.quantity
-      holding.averageCost = (oldValue + amount) / holding.quantity
+      holding.averageCost = (oldValue + totalCost) / holding.quantity
     } else {
       next.holdings.push({
         market: trade.market,
         symbol,
         quantity: trade.quantity,
-        averageCost: trade.price,
+        averageCost: totalCost / trade.quantity,
         currency: trade.currency,
       })
     }
@@ -202,9 +266,12 @@ export function applyTrade(
   if (trade.quantity > holding.quantity) {
     throw new Error('賣出股數不可超過目前持股')
   }
+  if (fee + tax > amount) {
+    throw new Error('手續費與交易稅不可超過成交金額')
+  }
 
   holding.quantity -= trade.quantity
-  next.cash[trade.currency] = (next.cash[trade.currency] ?? 0) + amount
+  next.cash[trade.currency] = (next.cash[trade.currency] ?? 0) + amount - fee - tax
   if (holding.quantity === 0) {
     next.holdings.splice(holdingIndex, 1)
   }
@@ -218,22 +285,166 @@ export function tradeFromDraft(draft: TradeDraft): Trade {
     symbol: draft.symbol.trim().toUpperCase(),
     quantity: draft.quantity,
     price: draft.price,
+    fee: draft.fee,
+    tax: draft.tax,
     currency: draft.market === 'TW' ? 'TWD' : 'USD',
+  }
+}
+
+export function applyCashDividend(
+  portfolio: PortfolioState,
+  dividend: Pick<CashDividend, 'market' | 'symbol' | 'amount' | 'currency'>,
+): PortfolioState {
+  if (dividend.market !== 'TW' && dividend.market !== 'US') {
+    throw new Error('市場無效')
+  }
+  if (dividend.currency !== 'TWD' && dividend.currency !== 'USD') {
+    throw new Error('股利幣別無效')
+  }
+  if ((dividend.market === 'TW' && dividend.currency !== 'TWD') || (dividend.market === 'US' && dividend.currency !== 'USD')) {
+    throw new Error('市場與股利幣別不一致')
+  }
+  if (typeof dividend.symbol !== 'string' || !dividend.symbol.trim()) {
+    throw new Error('股票代號不可為空白')
+  }
+  assertPositive(dividend.amount, '現金股利金額')
+
+  return {
+    holdings: portfolio.holdings.map((holding) => ({ ...holding })),
+    cash: {
+      ...portfolio.cash,
+      [dividend.currency]: (portfolio.cash[dividend.currency] ?? 0) + dividend.amount,
+    },
+  }
+}
+
+export function calculateRealizedPnl(
+  initialPortfolio: PortfolioState,
+  transactions: TransactionRecord[],
+  baselineAt?: string,
+): RealizedPnlReport {
+  const totals: Record<Currency, RealizedPnlTotal> = {
+    TWD: emptyRealizedPnlTotal('TWD'),
+    USD: emptyRealizedPnlTotal('USD'),
+  }
+  const entries: RealizedPnlEntry[] = []
+  let currentPortfolio = initialPortfolio
+  const baselineTimestamp = baselineAt ? Date.parse(baselineAt) : null
+
+  for (const transaction of orderedActiveTransactions(transactions)) {
+    if (baselineTimestamp !== null && Date.parse(transaction.occurredAt) < baselineTimestamp) continue
+
+    const symbol = transaction.symbol.trim().toUpperCase()
+    if (transaction.side === 'sell') {
+      const holding = currentPortfolio.holdings.find(
+        (item) => item.market === transaction.market && item.symbol === symbol,
+      )
+      if (!holding) {
+        currentPortfolio = applyTrade(currentPortfolio, transaction)
+        continue
+      }
+
+      const fee = nonNegativeTradeCost(transaction.fee, '手續費')
+      const tax = nonNegativeTradeCost(transaction.tax, '交易稅')
+      const grossProceeds = transaction.quantity * transaction.price
+      const costBasis = transaction.quantity * holding.averageCost
+      const netProceeds = grossProceeds - fee - tax
+      const realizedPnl = netProceeds - costBasis
+      const entry: RealizedPnlEntry = {
+        id: transaction.id,
+        createdAt: transaction.createdAt,
+        market: transaction.market,
+        symbol,
+        quantity: transaction.quantity,
+        grossProceeds,
+        netProceeds,
+        costBasis,
+        fee,
+        tax,
+        currency: transaction.currency,
+        occurredAt: transaction.occurredAt,
+        realizedPnl,
+        realizedPnlPercent: (realizedPnl / costBasis) * 100,
+      }
+      entries.push(entry)
+
+      const total = totals[transaction.currency]
+      total.entryCount += 1
+      total.grossProceeds += grossProceeds
+      total.netProceeds += netProceeds
+      total.costBasis += costBasis
+      total.fee += fee
+      total.tax += tax
+      total.realizedPnl += realizedPnl
+    }
+
+    currentPortfolio = applyTrade(currentPortfolio, transaction)
+  }
+
+  for (const total of Object.values(totals)) {
+    total.realizedPnlPercent = total.costBasis > 0
+      ? (total.realizedPnl / total.costBasis) * 100
+      : null
+  }
+
+  return {
+    entries: entries.sort(compareTransactionsDesc),
+    totals,
   }
 }
 
 export function replayTrades(
   initialPortfolio: PortfolioState,
   transactions: TransactionRecord[],
+  cashDividends: CashDividend[] = [],
 ): PortfolioState {
-  return [...transactions]
+  const events = [
+    ...orderedActiveTransactions(transactions)
+      .map((transaction) => ({ kind: 'trade' as const, event: transaction })),
+    ...cashDividends
+      .filter((dividend) => dividend.status !== 'superseded' && dividend.status !== 'voided')
+      .map((dividend) => ({ kind: 'cash_dividend' as const, event: dividend })),
+  ].sort((left, right) =>
+    left.event.occurredAt.localeCompare(right.event.occurredAt) ||
+    left.event.createdAt.localeCompare(right.event.createdAt) ||
+    left.event.id.localeCompare(right.event.id),
+  )
+
+  return events.reduce<PortfolioState>((state, item) =>
+    item.kind === 'trade' ? applyTrade(state, item.event) : applyCashDividend(state, item.event),
+  initialPortfolio)
+}
+
+function orderedActiveTransactions(transactions: TransactionRecord[]): TransactionRecord[] {
+  return transactions
     .filter((transaction) => transaction.status !== 'superseded' && transaction.status !== 'voided')
-    .sort((left, right) =>
-      left.occurredAt.localeCompare(right.occurredAt) ||
-      left.createdAt.localeCompare(right.createdAt) ||
-      left.id.localeCompare(right.id),
-    )
-    .reduce<PortfolioState>((state, transaction) => applyTrade(state, transaction), initialPortfolio)
+    .sort(compareChronologicalAsc)
+}
+
+type ChronologicalRecord = Pick<TransactionRecord, 'id' | 'occurredAt' | 'createdAt'>
+
+function compareChronologicalAsc(left: ChronologicalRecord, right: ChronologicalRecord): number {
+  return left.occurredAt.localeCompare(right.occurredAt) ||
+    left.createdAt.localeCompare(right.createdAt) ||
+    left.id.localeCompare(right.id)
+}
+
+function compareTransactionsDesc(left: ChronologicalRecord, right: ChronologicalRecord): number {
+  return compareChronologicalAsc(right, left)
+}
+
+function emptyRealizedPnlTotal(currency: Currency): RealizedPnlTotal {
+  return {
+    currency,
+    entryCount: 0,
+    grossProceeds: 0,
+    netProceeds: 0,
+    costBasis: 0,
+    fee: 0,
+    tax: 0,
+    realizedPnl: 0,
+    realizedPnlPercent: null,
+  }
 }
 
 export function calculateUnrealizedPnl(
@@ -342,6 +553,12 @@ function assertNonNegative(value: number, label: string): void {
   if (!Number.isFinite(value) || value < 0) {
     throw new Error(`${label}不可小於 0`)
   }
+}
+
+function nonNegativeTradeCost(value: number | undefined, label: string): number {
+  const cost = value ?? 0
+  assertNonNegative(cost, label)
+  return cost
 }
 
 function isRecord(value: unknown): value is Record<string, any> {

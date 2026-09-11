@@ -56,6 +56,10 @@ function formatMoney(value: number, currency: Currency): string {
   return `${currency === 'TWD' ? 'NT$' : 'US$'} ${Math.round(value).toLocaleString('en-US')}`
 }
 
+function formatCost(value: number | undefined, currency: Currency): string {
+  return `${currency === 'TWD' ? 'NT$' : 'US$'} ${(value ?? 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+}
+
 function formatQuantity(value: number): string {
   return value.toLocaleString('en-US', { maximumFractionDigits: 4 })
 }
@@ -96,6 +100,7 @@ function statusLabel(transaction: TransactionRecord): string {
           <span v-if="transaction.status === 'voided'" class="transaction-status">已作廢</span>
         </strong>
         <span>{{ transaction.market === 'TW' ? '台股' : '美股' }} · {{ formatQuantity(transaction.quantity) }} 股 · {{ formatMoney(transaction.price, transaction.currency) }} · 第 {{ transaction.version ?? 1 }} 版</span>
+        <span>手續費 {{ formatCost(transaction.fee, transaction.currency) }} · 交易稅 {{ formatCost(transaction.tax, transaction.currency) }}</span>
       </div>
       <div class="transaction-actions">
         <time :datetime="transaction.occurredAt">{{ formatDate(transaction.occurredAt) }}</time>

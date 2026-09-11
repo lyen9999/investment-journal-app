@@ -61,8 +61,9 @@ async function loadExportInput(client: SupabaseClient, userId: string): Promise<
     })
   }
 
-  const [trades, portfolioBaselineVersions, portfolioLedgerSnapshots, goals, watchConditions, dailyAssetSnapshots, dailyDataStatus, dailyAiConclusions, journalEntries] = await Promise.all([
+  const [trades, cashDividends, portfolioBaselineVersions, portfolioLedgerSnapshots, goals, watchConditions, dailyAssetSnapshots, dailyDataStatus, dailyAiConclusions, journalEntries] = await Promise.all([
     scoped('trades', true),
+    scoped('cash_dividends', true),
     scoped('portfolio_baseline_versions', true),
     scoped('portfolio_ledger_snapshots', true),
     scoped('goals'),
@@ -77,6 +78,7 @@ async function loadExportInput(client: SupabaseClient, userId: string): Promise<
     userId,
     portfolio,
     trades,
+    cashDividends,
     portfolioBaselineVersions,
     portfolioLedgerSnapshots,
     goals,

@@ -23,10 +23,29 @@ const backup = buildExportBundle({
     symbol: '2330',
     quantity: '1',
     price: '500',
+    fee: '12.5',
+    tax: '0',
     currency: 'TWD',
     occurred_at: '2026-09-10T01:00:00.000Z',
     created_at: '2026-09-10T01:00:00.000Z',
     transaction_group_id: '00000000-0000-4000-8000-000000000012',
+    version: 1,
+    status: 'active',
+    previous_version_id: null,
+    voided_at: null,
+    void_reason: null,
+  }],
+  cashDividends: [{
+    id: '00000000-0000-4000-8000-000000000015',
+    portfolio_id: '00000000-0000-4000-8000-000000000010',
+    user_id: userId,
+    market: 'TW',
+    symbol: '2330',
+    amount: '100',
+    currency: 'TWD',
+    occurred_at: '2026-09-09T01:00:00.000Z',
+    created_at: '2026-09-09T01:00:00.000Z',
+    transaction_group_id: '00000000-0000-4000-8000-000000000016',
     version: 1,
     status: 'active',
     previous_version_id: null,
@@ -63,8 +82,21 @@ const backup = buildExportBundle({
 const parsed = parseImportBackup(backup, userId, now)
 assert.equal(parsed.preview.tradeCount, 1)
 assert.equal(parsed.preview.activeTradeCount, 1)
+assert.equal(parsed.preview.cashDividendCount, 1)
 assert.equal(parsed.preview.baselineVersionCount, 1)
 assert.equal(parsed.preview.ledgerSnapshotCount, 1)
+
+const invalidCost = structuredClone(backup)
+invalidCost.data.trades[0].fee = '-1'
+assert.throws(() => parseImportBackup(invalidCost, userId, now), /交易手續費不可小於 0/)
+
+const invalidDividend = structuredClone(backup)
+invalidDividend.data.cashDividends[0].amount = '0'
+assert.throws(() => parseImportBackup(invalidDividend, userId, now), /現金股利金額必須大於 0/)
+
+const legacyBackup = structuredClone(backup)
+delete legacyBackup.data.cashDividends
+assert.equal(parseImportBackup(legacyBackup, userId, now).preview.cashDividendCount, 0)
 
 const wrongOwner = structuredClone(backup)
 wrongOwner.userId = '00000000-0000-4000-8000-000000000002'

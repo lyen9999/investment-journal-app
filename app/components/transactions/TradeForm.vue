@@ -23,6 +23,8 @@ const form = reactive({
   symbol: '',
   quantity: '',
   price: '',
+  fee: '0',
+  tax: '0',
   occurredAt: taipeiDateTimeInput(new Date().toISOString()),
 })
 
@@ -50,6 +52,8 @@ function resetForm(transaction: TransactionRecord | null): void {
   form.symbol = transaction?.symbol ?? ''
   form.quantity = transaction ? String(transaction.quantity) : ''
   form.price = transaction ? String(transaction.price) : ''
+  form.fee = transaction ? String(transaction.fee ?? 0) : '0'
+  form.tax = transaction ? String(transaction.tax ?? 0) : '0'
   form.occurredAt = taipeiDateTimeInput(transaction?.occurredAt ?? new Date().toISOString())
 }
 
@@ -60,6 +64,8 @@ function submit(): void {
     symbol: form.symbol,
     quantity: Number(form.quantity),
     price: Number(form.price),
+    fee: Number(form.fee || 0),
+    tax: Number(form.tax || 0),
     occurredAt: new Date(`${form.occurredAt}:00+08:00`).toISOString(),
   })
 }
@@ -96,9 +102,18 @@ watch(() => props.transaction, resetForm, { immediate: true })
       <input id="trade-price" v-model="form.price" type="number" min="0.01" step="0.01" required>
     </div>
     <div class="trade-field">
+      <label for="trade-fee">手續費（{{ currency }}）</label>
+      <input id="trade-fee" v-model="form.fee" type="number" min="0" step="0.01" inputmode="decimal">
+    </div>
+    <div class="trade-field">
+      <label for="trade-tax">交易稅（{{ currency }}）</label>
+      <input id="trade-tax" v-model="form.tax" type="number" min="0" step="0.01" inputmode="decimal">
+    </div>
+    <div class="trade-field">
       <label for="trade-occurred-at">什麼時候交易？</label>
       <input id="trade-occurred-at" v-model="form.occurredAt" type="datetime-local" required>
     </div>
+    <p class="trade-form-note">費用由你輸入；不自動推定券商或稅務規則。</p>
     <p v-if="props.error" class="form-message form-message-error" role="alert">{{ props.error }}</p>
     <div class="trade-form-actions">
       <button class="portfolio-button trade-submit" type="submit" :disabled="props.saving">

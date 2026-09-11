@@ -338,3 +338,24 @@ flowchart LR
 - 更新 SVGO 安全修補；npm audit 回報 0 vulnerabilities。
 - portfolio、account、journal 檢查與 production build 通過，build 僅有約 522 KB chunk 警告。
 - 瀏覽器文案、GitHub CI 與 Supabase／外部服務 live 流程仍待驗證。
+
+## 2026-09-11
+### 原始紀錄（開發中）
+- 完成：Phase 3 第一個最小切片，交易表單、版本交易 RPC、投資組合重算、交易清單與匯入／匯出加入手續費與交易稅。
+- 規則：費用由使用者輸入，不自動推定券商或稅務規則；買入費用併入平均成本與現金支出，賣出費用扣除入帳現金；已實現損益與企業事件尚未加入。
+- 結果／證據：`npm run check:trade-costs`、`check:portfolio`、`check:import`、`check:export`、`npm run build` 與 `git diff --check` 通過；build 仍有既有約 581 KB client chunk 警告。
+- 下一步／未解決：使用者需在正確 Supabase 專案執行最新 `supabase/setup.sql`，再驗證交易新增／編輯／作廢／恢復與匯入的遠端流程；本次尚未提交或 push。
+
+### 原始紀錄（Phase 3 現金股利切片）
+- 完成：新增現金股利表單、清單、實際入帳總額保存、日期排序重算、版本編輯、作廢／恢復，以及 JSON／CSV 備份支援。
+- 原因：把現金股利與買賣交易分開記錄，讓現金增加有清楚來源；不自動推估每股股利、預扣稅或券商規則。
+- 結果／證據：`npm run check:cash-dividends`、`check:import`、`check:export`、`npm run build`、`supabase db lint --local --schema public --fail-on error` 與本機 transaction rollback SQL 編譯檢查通過；build 仍有既有約 581 KB client chunk 警告。
+- 下一步／未解決：使用者已回報前一切片的 Supabase SQL 已執行；本切片新增 `cash_dividends` 與版本 RPC 的最新 `supabase/setup.sql` 尚未由使用者執行，之後再做遠端與瀏覽器新增／編輯／作廢／恢復驗收。本次尚未提交或 push。
+- AI 協作：依需求採用「輸入實際入帳總額」的最小口徑；股票股利、拆併股、除權息與已實現損益留待各自定義後再做。
+
+### 原始紀錄（Phase 3 已實現損益切片）
+- 完成：加入 `calculateRealizedPnl` 與交易頁已實現損益摘要；沿用加權平均成本，依目前起算資產版本時間只計算之後的有效賣出，並按台幣／美元分組顯示每筆收入、分攤成本、手續費、交易稅、損益與比例。
+- 規則：起始持股本身不產生歷史賣出紀錄；現金股利獨立處理；股票股利、拆併股與除權息尚未計入；不把已實現損益寫入 AI 今日結論或每日資產快照。
+- 結果／證據：`npm run check:realized-pnl`、`npm run check:portfolio`、`npm run build` 與 `git diff --check` 通過；build 仍有既有 client chunk 大小警告。本切片不新增 SQL 欄位或資料表。
+- 下一步／未解決：使用者需在已套用版本交易／起算資產 schema 的環境登入後，驗收有／無賣出、編輯、作廢／恢復、起算資產修正、雙幣別與手機版明細；本次尚未提交或 push。
+- AI 協作：依確認採用「先看結論，再展開明細」與中性口徑；不把計算結果包裝成買賣建議或稅務申報結果。

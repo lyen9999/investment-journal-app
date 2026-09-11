@@ -15,6 +15,9 @@ import MarketBackground from './components/market/MarketBackground.vue'
 import AssetSnapshotChart from './components/snapshots/AssetSnapshotChart.vue'
 import SnapshotRangeForm from './components/snapshots/SnapshotRangeForm.vue'
 import InitialPortfolioForm from './components/transactions/InitialPortfolioForm.vue'
+import CashDividendForm from './components/transactions/CashDividendForm.vue'
+import CashDividendList from './components/transactions/CashDividendList.vue'
+import RealizedPnlSummary from './components/transactions/RealizedPnlSummary.vue'
 import TradeForm from './components/transactions/TradeForm.vue'
 import TransactionList from './components/transactions/TransactionList.vue'
 import WatchConditionForm from './components/watch-conditions/WatchConditionForm.vue'
@@ -25,6 +28,7 @@ import UiButton from './components/ui/Button.vue'
 import UiCard from './components/ui/Card.vue'
 import {
   calculatePortfolioSummary,
+  calculateRealizedPnl,
   emptyPortfolio,
   holdingKey,
   parsePortfolioState,
@@ -83,6 +87,8 @@ import {
 } from './utils/watch-conditions'
 import type {
   Currency,
+  CashDividend,
+  CashDividendDraft,
   Market,
   PortfolioSummary,
   PortfolioState,
@@ -150,6 +156,8 @@ interface LedgerMutation {
   initialVersion: number
   trade?: TransactionRecord
   previousTradeId?: string
+  cashDividend?: CashDividend
+  previousCashDividendId?: string
 }
 
 function isRecord(value: unknown): value is Record<string, any> {
@@ -164,6 +172,8 @@ function mapTransactionRow(trade: Record<string, any>): TransactionRecord {
     symbol: String(trade.symbol),
     quantity: Number(trade.quantity),
     price: Number(trade.price),
+    fee: Number(trade.fee ?? 0),
+    tax: Number(trade.tax ?? 0),
     currency: trade.currency,
     occurredAt: String(trade.occurred_at),
     createdAt: String(trade.created_at),
@@ -173,6 +183,24 @@ function mapTransactionRow(trade: Record<string, any>): TransactionRecord {
     previousVersionId: trade.previous_version_id ?? null,
     voidedAt: trade.voided_at ?? null,
     voidReason: trade.void_reason ?? null,
+  }
+}
+
+function mapCashDividendRow(dividend: Record<string, any>): CashDividend {
+  return {
+    id: String(dividend.id),
+    market: dividend.market,
+    symbol: String(dividend.symbol),
+    amount: Number(dividend.amount),
+    currency: dividend.currency,
+    occurredAt: String(dividend.occurred_at),
+    createdAt: String(dividend.created_at),
+    transactionGroupId: String(dividend.transaction_group_id ?? dividend.id),
+    version: Number(dividend.version ?? 1),
+    status: dividend.status === 'superseded' || dividend.status === 'voided' ? dividend.status : 'active',
+    previousVersionId: dividend.previous_version_id ?? null,
+    voidedAt: dividend.voided_at ?? null,
+    voidReason: dividend.void_reason ?? null,
   }
 }
 
@@ -193,6 +221,8 @@ function parseLedgerMutation(value: unknown): LedgerMutation {
     initialVersion,
     trade: isRecord(value.trade) ? mapTransactionRow(value.trade) : undefined,
     previousTradeId: typeof value.previous_trade_id === 'string' ? value.previous_trade_id : undefined,
+    cashDividend: isRecord(value.cash_dividend) ? mapCashDividendRow(value.cash_dividend) : undefined,
+    previousCashDividendId: typeof value.previous_cash_dividend_id === 'string' ? value.previous_cash_dividend_id : undefined,
   }
 }
 
@@ -380,20 +410,28 @@ const exchangeRateAutoRefreshAttempted = shallowRef(false)
 const displayCurrencySaving = shallowRef(false)
 const displayCurrencyError = shallowRef('')
 const savingTrade = shallowRef(false)
+const savingCashDividend = shallowRef(false)
 const settingInitialPortfolio = shallowRef(false)
 const isPreviewPortfolio = shallowRef(true)
 const portfolio = shallowRef<PortfolioState>(demoPortfolio)
 const initialPortfolio = shallowRef<PortfolioState | null>(null)
 const ledgerVersion = shallowRef(0)
 const initialPortfolioVersion = shallowRef(0)
+const initialPortfolioAt = shallowRef<string | null>(null)
 const marketPrices = shallowRef<Record<string, number>>({ ...demoPrices })
 const transactions = shallowRef<TransactionRecord[]>([])
+const cashDividends = shallowRef<CashDividend[]>([])
 const showTradeForm = shallowRef(false)
+const showCashDividendForm = shallowRef(false)
 const editingInitialPortfolio = shallowRef(false)
 const editingTransactionId = shallowRef<string | null>(null)
 const processingTransactionId = shallowRef<string | null>(null)
+const editingCashDividendId = shallowRef<string | null>(null)
+const processingCashDividendId = shallowRef<string | null>(null)
 const tradeError = shallowRef('')
 const tradeSuccess = shallowRef('')
+const cashDividendError = shallowRef('')
+const cashDividendSuccess = shallowRef('')
 const journalEntries = shallowRef<JournalEntry[]>([])
 const journalLoading = shallowRef(false)
 const journalSaving = shallowRef(false)
@@ -1158,6 +1196,10 @@ const portfolioSummary = computed<PortfolioSummary | null>(() => {
   })
 })
 
+const realizedPnlReport = computed(() => initialPortfolio.value
+  ? calculateRealizedPnl(initialPortfolio.value, transactions.value, initialPortfolioAt.value ?? undefined)
+  : null)
+
 const quoteSourceLabel = computed(() => {
   const sources = [...new Set(Object.values(quoteSources.value))]
   return sources.length > 0 ? sources.join('、') : '多來源行情'
@@ -1191,8 +1233,20 @@ const transactionCountLabel = computed(() =>
   currentTransactionCount.value > 0 ? `${currentTransactionCount.value} 筆` : '還沒有',
 )
 
+const currentCashDividendCount = computed(() =>
+  cashDividends.value.filter((dividend) => dividend.status !== 'superseded').length,
+)
+
+const cashDividendCountLabel = computed(() =>
+  currentCashDividendCount.value > 0 ? `${currentCashDividendCount.value} 筆` : '還沒有',
+)
+
 const editingTransaction = computed(() =>
   transactions.value.find((transaction) => transaction.id === editingTransactionId.value && transaction.status !== 'superseded' && transaction.status !== 'voided') ?? null,
+)
+
+const editingCashDividend = computed(() =>
+  cashDividends.value.find((dividend) => dividend.id === editingCashDividendId.value && dividend.status !== 'superseded' && dividend.status !== 'voided') ?? null,
 )
 
 const goalCountLabel = computed(() =>
@@ -1451,6 +1505,7 @@ function resetPreviewState(): void {
   initialPortfolio.value = null
   ledgerVersion.value = 0
   initialPortfolioVersion.value = 0
+  initialPortfolioAt.value = null
   marketPrices.value = { ...demoPrices }
   displayCurrency.value = 'TWD'
   savedDisplayCurrency.value = 'TWD'
@@ -1458,10 +1513,16 @@ function resetPreviewState(): void {
   exchangeRateError.value = ''
   displayCurrencyError.value = ''
   transactions.value = []
+  cashDividends.value = []
   editingInitialPortfolio.value = false
   showTradeForm.value = false
+  showCashDividendForm.value = false
   editingTransactionId.value = null
   processingTransactionId.value = null
+  editingCashDividendId.value = null
+  processingCashDividendId.value = null
+  cashDividendError.value = ''
+  cashDividendSuccess.value = ''
   quoteLoading.value = false
   quoteError.value = ''
   quoteUpdatedAt.value = ''
@@ -2037,6 +2098,23 @@ async function handleDataImported(): Promise<void> {
   if (currentUser.value) await handleAuthenticatedSession(currentUser.value.id)
 }
 
+async function loadCurrentBaselineAt(currentPortfolioId: string, version: number): Promise<void> {
+  if (!supabase || version < 1) {
+    initialPortfolioAt.value = null
+    return
+  }
+
+  const { data, error } = await supabase
+    .from('portfolio_baseline_versions')
+    .select('created_at')
+    .eq('portfolio_id', currentPortfolioId)
+    .eq('version', version)
+    .maybeSingle()
+
+  if (error) throw error
+  initialPortfolioAt.value = data?.created_at ?? null
+}
+
 async function loadCloudPortfolio(userId: string): Promise<void> {
   if (!supabase) return
 
@@ -2066,11 +2144,12 @@ async function loadCloudPortfolio(userId: string): Promise<void> {
       initialPortfolio.value = cloudPortfolio.initial_state
         ? parsePortfolioState(cloudPortfolio.initial_state)
         : null
+      await loadCurrentBaselineAt(cloudPortfolio.id, initialPortfolioVersion.value)
       marketPrices.value = pricesForPortfolio(loadedPortfolio)
 
       const { data: cloudTrades, error: tradesError } = await supabase
         .from('trades')
-        .select('id, side, market, symbol, quantity, price, currency, occurred_at, created_at, transaction_group_id, version, status, previous_version_id, voided_at, void_reason')
+        .select('id, side, market, symbol, quantity, price, fee, tax, currency, occurred_at, created_at, transaction_group_id, version, status, previous_version_id, voided_at, void_reason')
         .eq('portfolio_id', cloudPortfolio.id)
         .order('occurred_at', { ascending: false })
         .order('created_at', { ascending: false })
@@ -2078,6 +2157,17 @@ async function loadCloudPortfolio(userId: string): Promise<void> {
       if (tradesError) throw tradesError
 
       transactions.value = sortTransactions((cloudTrades ?? []).map((trade) => mapTransactionRow(trade)))
+
+      const { data: cloudCashDividends, error: cashDividendsError } = await supabase
+        .from('cash_dividends')
+        .select('id, market, symbol, amount, currency, occurred_at, created_at, transaction_group_id, version, status, previous_version_id, voided_at, void_reason')
+        .eq('portfolio_id', cloudPortfolio.id)
+        .order('occurred_at', { ascending: false })
+        .order('created_at', { ascending: false })
+
+      if (cashDividendsError) throw cashDividendsError
+
+      cashDividends.value = sortCashDividends((cloudCashDividends ?? []).map((dividend) => mapCashDividendRow(dividend)))
 
     }
 
@@ -2536,8 +2626,30 @@ async function persistTrade(
     p_symbol: trade.symbol,
     p_quantity: trade.quantity,
     p_price: trade.price,
+    p_fee: trade.fee ?? 0,
+    p_tax: trade.tax ?? 0,
     p_currency: trade.currency,
     p_occurred_at: occurredAt,
+    p_expected_ledger_version: ledgerVersion.value,
+  })
+
+  if (error) throw error
+  return parseLedgerMutation(data)
+}
+
+async function persistCashDividend(draft: CashDividendDraft): Promise<LedgerMutation> {
+  if (!supabase || !currentUser.value) {
+    throw new Error('請先用 Google 登入。')
+  }
+
+  const currentPortfolioId = await ensureCloudPortfolio()
+  const { data, error } = await supabase.rpc('create_cash_dividend_version', {
+    p_portfolio_id: currentPortfolioId,
+    p_market: draft.market,
+    p_symbol: draft.symbol.trim().toUpperCase(),
+    p_amount: draft.amount,
+    p_currency: draft.market === 'TW' ? 'TWD' : 'USD',
+    p_occurred_at: draft.occurredAt,
     p_expected_ledger_version: ledgerVersion.value,
   })
 
@@ -2589,16 +2701,38 @@ function toggleTradeForm(): void {
     return
   }
   editingInitialPortfolio.value = false
+  showCashDividendForm.value = false
+  editingCashDividendId.value = null
   showTradeForm.value = !showTradeForm.value
   editingTransactionId.value = null
   tradeError.value = ''
   tradeSuccess.value = ''
 }
 
+function toggleCashDividendForm(): void {
+  if (!currentUser.value) {
+    cashDividendError.value = '請先用 Google 登入，才能記現金股利。'
+    return
+  }
+  if (!initialPortfolio.value) {
+    cashDividendError.value = '請先設定起始資產，才能記現金股利。'
+    return
+  }
+  editingInitialPortfolio.value = false
+  showTradeForm.value = false
+  editingTransactionId.value = null
+  showCashDividendForm.value = !showCashDividendForm.value
+  editingCashDividendId.value = null
+  cashDividendError.value = ''
+  cashDividendSuccess.value = ''
+}
+
 function startInitialPortfolioEdit(): void {
   if (!initialPortfolio.value) return
   showTradeForm.value = false
+  showCashDividendForm.value = false
   editingTransactionId.value = null
+  editingCashDividendId.value = null
   editingInitialPortfolio.value = true
   tradeError.value = ''
   tradeSuccess.value = ''
@@ -2617,6 +2751,14 @@ function sortTransactions(records: TransactionRecord[]): TransactionRecord[] {
   )
 }
 
+function sortCashDividends(records: CashDividend[]): CashDividend[] {
+  return [...records].sort((left, right) =>
+    right.occurredAt.localeCompare(left.occurredAt) ||
+    right.createdAt.localeCompare(left.createdAt) ||
+    right.id.localeCompare(left.id),
+  )
+}
+
 function cancelTransactionEdit(): void {
   showTradeForm.value = false
   editingTransactionId.value = null
@@ -2628,8 +2770,27 @@ function startTransactionEdit(transaction: TransactionRecord): void {
   tradeError.value = ''
   tradeSuccess.value = ''
   editingInitialPortfolio.value = false
+  showCashDividendForm.value = false
+  editingCashDividendId.value = null
   editingTransactionId.value = transaction.id
   showTradeForm.value = true
+}
+
+function cancelCashDividendEdit(): void {
+  showCashDividendForm.value = false
+  editingCashDividendId.value = null
+  cashDividendError.value = ''
+}
+
+function startCashDividendEdit(dividend: CashDividend): void {
+  if (dividend.status === 'voided' || dividend.status === 'superseded') return
+  cashDividendError.value = ''
+  cashDividendSuccess.value = ''
+  editingInitialPortfolio.value = false
+  showTradeForm.value = false
+  editingTransactionId.value = null
+  editingCashDividendId.value = dividend.id
+  showCashDividendForm.value = true
 }
 
 function applyLedgerMutation(mutation: LedgerMutation): void {
@@ -2650,7 +2811,7 @@ async function saveInitialPortfolio(state: PortfolioState): Promise<void> {
   settingInitialPortfolio.value = true
   try {
     const parsedInitialPortfolio = parsePortfolioState(state)
-    replayTrades(parsedInitialPortfolio, transactions.value)
+    replayTrades(parsedInitialPortfolio, transactions.value, cashDividends.value)
 
     if (!portfolioId.value) {
       const { data, error } = await supabase
@@ -2665,8 +2826,11 @@ async function saveInitialPortfolio(state: PortfolioState): Promise<void> {
       portfolioId.value = data.id
     }
 
+    const currentPortfolioId = portfolioId.value
+    if (!currentPortfolioId) throw new Error('投資組合建立不了。')
+
     const { data, error } = await supabase.rpc('set_portfolio_baseline', {
-      p_portfolio_id: portfolioId.value,
+      p_portfolio_id: currentPortfolioId,
       p_initial_state: parsedInitialPortfolio,
       p_expected_ledger_version: ledgerVersion.value,
     })
@@ -2675,9 +2839,12 @@ async function saveInitialPortfolio(state: PortfolioState): Promise<void> {
 
     initialPortfolio.value = parsedInitialPortfolio
     applyLedgerMutation(mutation)
+    await loadCurrentBaselineAt(currentPortfolioId, mutation.initialVersion)
     isPreviewPortfolio.value = false
     editingInitialPortfolio.value = false
     showTradeForm.value = false
+    showCashDividendForm.value = false
+    editingCashDividendId.value = null
     await loadMarketPrices(mutation.state)
     await refreshDailyAssetSnapshots(currentUser.value.id)
     tradeSuccess.value = initialPortfolioVersion.value > 1
@@ -2717,7 +2884,7 @@ async function submitTrade(draft: TradeDraft): Promise<void> {
         createdAt: new Date().toISOString(),
         status: 'active',
       },
-    ])
+    ], cashDividends.value)
     const priceKey = holdingKey(trade.market, trade.symbol)
     const mutation = await persistTrade(trade, draft.occurredAt)
     if (!mutation.trade) throw new Error('雲端資料沒有回傳交易紀錄。')
@@ -2774,7 +2941,7 @@ async function updateTransaction(draft: TradeDraft): Promise<void> {
         version: (previousTrade.version ?? 1) + 1,
         status: 'active',
       },
-    ])
+    ], cashDividends.value)
     const { data, error } = await supabase.rpc('edit_trade_version', {
       p_portfolio_id: portfolioId.value,
       p_trade_id: previousTrade.id,
@@ -2783,6 +2950,8 @@ async function updateTransaction(draft: TradeDraft): Promise<void> {
       p_symbol: trade.symbol,
       p_quantity: trade.quantity,
       p_price: trade.price,
+      p_fee: trade.fee ?? 0,
+      p_tax: trade.tax ?? 0,
       p_currency: trade.currency,
       p_occurred_at: draft.occurredAt,
       p_expected_ledger_version: ledgerVersion.value,
@@ -2825,7 +2994,7 @@ async function voidTransaction(transaction: TransactionRecord): Promise<void> {
     const nextTransactions = transactions.value.map((item) => item.id === transaction.id
       ? { ...item, status: 'voided' as const, voidedAt: new Date().toISOString() }
       : item)
-    replayTrades(initialPortfolio.value, nextTransactions)
+    replayTrades(initialPortfolio.value, nextTransactions, cashDividends.value)
     const { data, error } = await supabase.rpc('void_trade_version', {
       p_portfolio_id: portfolioId.value,
       p_trade_id: transaction.id,
@@ -2869,7 +3038,7 @@ async function restoreTransaction(transaction: TransactionRecord): Promise<void>
       voidedAt: null,
       voidReason: null,
     }
-    replayTrades(initialPortfolio.value, [...transactions.value, restoredTransaction])
+    replayTrades(initialPortfolio.value, [...transactions.value, restoredTransaction], cashDividends.value)
     const { data, error } = await supabase.rpc('restore_trade_version', {
       p_portfolio_id: portfolioId.value,
       p_trade_id: transaction.id,
@@ -2892,6 +3061,201 @@ async function restoreTransaction(transaction: TransactionRecord): Promise<void>
     tradeError.value = error instanceof Error ? error.message : '交易目前恢復不了。'
   } finally {
     processingTransactionId.value = null
+  }
+}
+
+async function submitCashDividend(draft: CashDividendDraft): Promise<void> {
+  cashDividendError.value = ''
+  cashDividendSuccess.value = ''
+
+  if (authLoading.value || dataLoading.value) {
+    cashDividendError.value = '正在確認登入和資料狀態，請等一下再試。'
+    return
+  }
+  if (!supabase || !currentUser.value) {
+    cashDividendError.value = '請先用 Google 登入，才能儲存現金股利。'
+    return
+  }
+
+  savingCashDividend.value = true
+
+  try {
+    if (!initialPortfolio.value) throw new Error('請先設定起始資產。')
+    const dividend: CashDividend = {
+      id: 'pending-cash-dividend',
+      market: draft.market,
+      symbol: draft.symbol.trim().toUpperCase(),
+      amount: draft.amount,
+      currency: draft.market === 'TW' ? 'TWD' : 'USD',
+      occurredAt: draft.occurredAt,
+      createdAt: new Date().toISOString(),
+      status: 'active',
+    }
+    replayTrades(initialPortfolio.value, transactions.value, [...cashDividends.value, dividend])
+    const mutation = await persistCashDividend(draft)
+    if (!mutation.cashDividend) throw new Error('雲端資料沒有回傳現金股利紀錄。')
+
+    isPreviewPortfolio.value = false
+    applyLedgerMutation(mutation)
+    cashDividends.value = sortCashDividends([...cashDividends.value, mutation.cashDividend])
+    void (async () => {
+      await loadMarketPrices(mutation.state)
+      if (currentUser.value) await refreshDailyAssetSnapshots(currentUser.value.id)
+      await loadTodayConclusion()
+    })()
+    cashDividendSuccess.value = `${mutation.cashDividend.symbol} 的現金股利已記下。`
+    showCashDividendForm.value = false
+  } catch (error) {
+    cashDividendError.value = error instanceof Error ? error.message : '現金股利儲存不了，請檢查輸入內容。'
+  } finally {
+    savingCashDividend.value = false
+  }
+}
+
+async function updateCashDividend(draft: CashDividendDraft): Promise<void> {
+  if (!supabase || !currentUser.value || !portfolioId.value || !initialPortfolio.value || !editingCashDividend.value) {
+    cashDividendError.value = '請先用 Google 登入並設定起始資產。'
+    return
+  }
+
+  cashDividendError.value = ''
+  cashDividendSuccess.value = ''
+  savingCashDividend.value = true
+
+  try {
+    const previousDividend = editingCashDividend.value
+    const nextDividends = cashDividends.value.map((dividend) =>
+      dividend.id === previousDividend.id
+        ? { ...dividend, status: 'superseded' as const }
+        : dividend,
+    )
+    const pendingDividend: CashDividend = {
+      id: 'pending-cash-dividend-edit',
+      market: draft.market,
+      symbol: draft.symbol.trim().toUpperCase(),
+      amount: draft.amount,
+      currency: draft.market === 'TW' ? 'TWD' : 'USD',
+      occurredAt: draft.occurredAt,
+      createdAt: new Date().toISOString(),
+      transactionGroupId: previousDividend.transactionGroupId,
+      version: (previousDividend.version ?? 1) + 1,
+      status: 'active',
+    }
+    replayTrades(initialPortfolio.value, transactions.value, [...nextDividends, pendingDividend])
+    const { data, error } = await supabase.rpc('edit_cash_dividend_version', {
+      p_portfolio_id: portfolioId.value,
+      p_cash_dividend_id: previousDividend.id,
+      p_market: draft.market,
+      p_symbol: draft.symbol.trim().toUpperCase(),
+      p_amount: draft.amount,
+      p_currency: draft.market === 'TW' ? 'TWD' : 'USD',
+      p_occurred_at: draft.occurredAt,
+      p_expected_ledger_version: ledgerVersion.value,
+    })
+    if (error) throw error
+    const mutation = parseLedgerMutation(data)
+    if (!mutation.cashDividend) throw new Error('雲端資料沒有回傳更新後的現金股利紀錄。')
+
+    applyLedgerMutation(mutation)
+    cashDividends.value = sortCashDividends([
+      ...cashDividends.value.map((dividend) => dividend.id === (mutation.previousCashDividendId ?? previousDividend.id)
+        ? { ...dividend, status: 'superseded' as const }
+        : dividend),
+      mutation.cashDividend,
+    ])
+    cancelCashDividendEdit()
+    cashDividendSuccess.value = '現金股利已更新，投資組合重新算好了。'
+    void loadMarketPrices(mutation.state)
+  } catch (error) {
+    cashDividendError.value = error instanceof Error ? error.message : '現金股利目前更新不了。'
+  } finally {
+    savingCashDividend.value = false
+  }
+}
+
+async function voidCashDividend(dividend: CashDividend): Promise<void> {
+  if (!supabase || !currentUser.value || !portfolioId.value || !initialPortfolio.value) {
+    cashDividendError.value = '請先用 Google 登入並設定起始資產。'
+    return
+  }
+  if (dividend.status === 'voided' || dividend.status === 'superseded') return
+  if (!window.confirm(`要把 ${dividend.symbol} 的這筆現金股利作廢嗎？資料會保留，之後也能恢復。`)) return
+
+  cashDividendError.value = ''
+  cashDividendSuccess.value = ''
+  processingCashDividendId.value = dividend.id
+
+  try {
+    const nextDividends = cashDividends.value.map((item) => item.id === dividend.id
+      ? { ...item, status: 'voided' as const, voidedAt: new Date().toISOString() }
+      : item)
+    replayTrades(initialPortfolio.value, transactions.value, nextDividends)
+    const { data, error } = await supabase.rpc('void_cash_dividend_version', {
+      p_portfolio_id: portfolioId.value,
+      p_cash_dividend_id: dividend.id,
+      p_expected_ledger_version: ledgerVersion.value,
+    })
+    if (error) throw error
+    const mutation = parseLedgerMutation(data)
+    if (!mutation.cashDividend) throw new Error('雲端資料沒有回傳作廢後的現金股利紀錄。')
+
+    applyLedgerMutation(mutation)
+    cashDividends.value = cashDividends.value.map((item) => item.id === dividend.id ? mutation.cashDividend! : item)
+    if (editingCashDividendId.value === dividend.id) cancelCashDividendEdit()
+    cashDividendSuccess.value = '現金股利已作廢，投資組合重新算好了。'
+    void loadMarketPrices(mutation.state)
+  } catch (error) {
+    cashDividendError.value = error instanceof Error ? error.message : '現金股利目前作廢不了。'
+  } finally {
+    processingCashDividendId.value = null
+  }
+}
+
+async function restoreCashDividend(dividend: CashDividend): Promise<void> {
+  if (!supabase || !currentUser.value || !portfolioId.value || !initialPortfolio.value) {
+    cashDividendError.value = '請先用 Google 登入並設定起始資產。'
+    return
+  }
+  if (dividend.status !== 'voided') return
+
+  cashDividendError.value = ''
+  cashDividendSuccess.value = ''
+  processingCashDividendId.value = dividend.id
+
+  try {
+    const restoredDividend: CashDividend = {
+      ...dividend,
+      id: 'pending-cash-dividend-restore',
+      createdAt: new Date().toISOString(),
+      status: 'active',
+      version: (dividend.version ?? 1) + 1,
+      previousVersionId: dividend.id,
+      voidedAt: null,
+      voidReason: null,
+    }
+    replayTrades(initialPortfolio.value, transactions.value, [...cashDividends.value, restoredDividend])
+    const { data, error } = await supabase.rpc('restore_cash_dividend_version', {
+      p_portfolio_id: portfolioId.value,
+      p_cash_dividend_id: dividend.id,
+      p_expected_ledger_version: ledgerVersion.value,
+    })
+    if (error) throw error
+    const mutation = parseLedgerMutation(data)
+    if (!mutation.cashDividend) throw new Error('雲端資料沒有回傳恢復後的現金股利紀錄。')
+
+    applyLedgerMutation(mutation)
+    cashDividends.value = sortCashDividends([
+      ...cashDividends.value.map((item) => item.id === (mutation.previousCashDividendId ?? dividend.id)
+        ? { ...item, status: 'superseded' as const }
+        : item),
+      mutation.cashDividend,
+    ])
+    cashDividendSuccess.value = '現金股利已恢復為有效版本，投資組合重新算好了。'
+    void loadMarketPrices(mutation.state)
+  } catch (error) {
+    cashDividendError.value = error instanceof Error ? error.message : '現金股利目前恢復不了。'
+  } finally {
+    processingCashDividendId.value = null
   }
 }
 
@@ -3552,6 +3916,45 @@ onUnmounted(() => {
           />
           <p v-if="currentTransactionCount === 0" class="transaction-empty-copy">{{ isPreviewPortfolio ? '現在看到的是示範資料；登入後記下一筆交易，就能開始建立自己的紀錄。' : '還沒有交易紀錄；之後新增的買進或賣出會顯示在這裡。' }}</p>
           <p class="footnote">{{ currentUser && !isPreviewPortfolio ? '交易資料會儲存在你的雲端帳戶；編輯會留下舊版本，作廢也不會刪掉紀錄。' : '今天沒有交易也沒關係，有交易時再記就好。' }}</p>
+
+          <RealizedPnlSummary
+            v-if="currentUser && initialPortfolio"
+            :report="realizedPnlReport"
+          />
+
+          <div class="cash-dividend-module">
+            <div class="cash-dividend-head">
+              <div>
+                <h3>現金股利</h3>
+                <p>有實際入帳時記下來，金額會按入帳日期加入對應幣別現金。</p>
+              </div>
+              <div class="portfolio-actions">
+                <button class="portfolio-button" type="button" @click="toggleCashDividendForm">
+                  {{ showCashDividendForm ? '收起設定' : '記一筆現金股利' }}
+                </button>
+                <span class="tag">{{ cashDividendCountLabel }}</span>
+              </div>
+            </div>
+            <CashDividendForm
+              v-if="showCashDividendForm && currentUser && initialPortfolio"
+              :dividend="editingCashDividend"
+              :saving="savingCashDividend || authLoading || dataLoading"
+              :error="cashDividendError"
+              @save="editingCashDividend ? updateCashDividend($event) : submitCashDividend($event)"
+              @cancel="cancelCashDividendEdit"
+            />
+            <p v-else-if="cashDividendError" class="form-message form-message-error" role="alert">{{ cashDividendError }}</p>
+            <p v-if="cashDividendSuccess" class="form-message form-message-success" role="status">{{ cashDividendSuccess }}</p>
+            <CashDividendList
+              :dividends="cashDividends"
+              :processing-id="processingCashDividendId"
+              :editable="Boolean(currentUser && initialPortfolio)"
+              @edit="startCashDividendEdit"
+              @void="voidCashDividend"
+              @restore="restoreCashDividend"
+            />
+            <p class="footnote">現金股利使用你輸入的實際入帳總額；不自動推估每股股利、預扣稅或其他公司事件。</p>
+          </div>
         </section>
 
         <section
@@ -4474,6 +4877,33 @@ onUnmounted(() => {
       font-size: 16px;
     }
 
+    .cash-dividend-module {
+      margin-top: 26px;
+      padding-top: 19px;
+      border-top: 1px solid var(--line-light);
+    }
+
+    .cash-dividend-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+    }
+
+    .cash-dividend-head h3 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 650;
+    }
+
+    .cash-dividend-head p {
+      max-width: 48ch;
+      margin: 5px 0 0;
+      color: var(--quiet);
+      font-size: 10px;
+      line-height: 1.6;
+    }
+
     .trade-form {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -4592,6 +5022,13 @@ onUnmounted(() => {
 
     .form-message-error { color: var(--terracotta); }
     .form-message-success { color: var(--leaf); }
+
+    .trade-form-note {
+      grid-column: 1 / -1;
+      margin: 0;
+      color: var(--quiet);
+      font-size: 10px;
+    }
 
     .trade-submit {
       justify-self: start;
@@ -5012,6 +5449,7 @@ onUnmounted(() => {
       .initial-portfolio-summary { align-items: flex-start; flex-direction: column; }
       .transaction-row { align-items: flex-start; }
       .transaction-actions { justify-content: flex-start; }
+      .cash-dividend-head { flex-direction: column; }
       .journal-form { grid-template-columns: 1fr; }
       .journal-submit,
       .journal-cancel-button { grid-column: auto; }

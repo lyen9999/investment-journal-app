@@ -15,9 +15,13 @@ const bundle = buildExportBundle({
     },
   },
   trades: [
-    { id: 'active-trade', market: 'TW', symbol: '2330', side: 'buy', quantity: '10', price: '500', currency: 'TWD', status: 'active' },
+    { id: 'active-trade', market: 'TW', symbol: '2330', side: 'buy', quantity: '10', price: '500', fee: '12.5', tax: '0', currency: 'TWD', status: 'active' },
     { id: 'old-trade', market: 'TW', symbol: 'OLD', side: 'buy', quantity: '1', price: '1', currency: 'TWD', status: 'superseded' },
     { id: 'void-trade', market: 'TW', symbol: 'VOID', side: 'buy', quantity: '1', price: '1', currency: 'TWD', status: 'voided' },
+  ],
+  cashDividends: [
+    { id: 'active-dividend', market: 'TW', symbol: '2330', amount: '100', currency: 'TWD', occurred_at: '2026-09-09T01:00:00Z', status: 'active' },
+    { id: 'void-dividend', market: 'TW', symbol: 'VOID', amount: '1', currency: 'TWD', occurred_at: '2026-09-09T01:00:00Z', status: 'voided' },
   ],
   portfolioBaselineVersions: [{ id: 'baseline-1', version: 1 }],
   portfolioLedgerSnapshots: [{ id: 'ledger-1', ledger_version: 1 }],
@@ -40,6 +44,10 @@ assert.equal(JSON.parse(serializeJsonBackup(bundle)).data.trades.length, 3)
 const csv = buildReadableCsv(bundle)
 assert.ok(csv.startsWith('\uFEFF"資料類型","市場"'))
 assert.match(csv, /有效交易/)
+assert.match(csv, /手續費/)
+assert.match(csv, /12\.5/)
+assert.match(csv, /現金股利/)
+assert.match(csv, /100/)
 assert.doesNotMatch(csv, /OLD|VOID|ENDED/)
 assert.match(csv, /旅行/)
 assert.match(csv, /每日 AI 結論/)

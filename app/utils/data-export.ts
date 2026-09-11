@@ -4,6 +4,7 @@ export interface ExportBundleInput {
   userId: string
   portfolio: ExportRow | null
   trades: ExportRow[]
+  cashDividends: ExportRow[]
   portfolioBaselineVersions: ExportRow[]
   portfolioLedgerSnapshots: ExportRow[]
   goals: ExportRow[]
@@ -34,6 +35,7 @@ export function buildExportBundle(
     data: {
       portfolio: input.portfolio ? { ...input.portfolio } : null,
       trades: copyRows(input.trades),
+      cashDividends: copyRows(input.cashDividends),
       portfolioBaselineVersions: copyRows(input.portfolioBaselineVersions),
       portfolioLedgerSnapshots: copyRows(input.portfolioLedgerSnapshots),
       goals: copyRows(input.goals),
@@ -51,7 +53,7 @@ export function serializeJsonBackup(bundle: ExportBundle): string {
 }
 
 const csvHeaders = [
-  '資料類型', '市場', '股票代號', '交易方向', '股數', '價格', '幣別', '交易日期',
+  '資料類型', '市場', '股票代號', '交易方向', '股數', '價格', '現金股利金額', '手續費', '交易稅', '幣別', '交易日期',
   '條件對象', '條件類型', '門檻', '條件狀態', '目標名稱', '目標金額', '目前金額',
   '目標日期', '筆記日期', '內容', 'AI整理', '快照日期', '總資產', '未實現損益',
   '資料來源', '更新時間',
@@ -64,6 +66,9 @@ interface ReadableRow {
   side?: unknown
   quantity?: unknown
   price?: unknown
+  dividendAmount?: unknown
+  fee?: unknown
+  tax?: unknown
   currency?: unknown
   tradeDate?: unknown
   targetType?: unknown
@@ -115,8 +120,20 @@ export function buildReadableCsv(bundle: ExportBundle): string {
       side: sideLabel(trade.side),
       quantity: numberValue(trade.quantity),
       price: numberValue(trade.price),
+      fee: numberValue(trade.fee ?? 0),
+      tax: numberValue(trade.tax ?? 0),
       currency: trade.currency,
       tradeDate: trade.occurred_at,
+    }))
+  }
+  for (const dividend of effectiveCashDividends(bundle.data.cashDividends)) {
+    rows.push(readableCsvRow({
+      type: '現金股利',
+      market: marketLabel(dividend.market),
+      symbol: dividend.symbol,
+      dividendAmount: numberValue(dividend.amount),
+      currency: dividend.currency,
+      tradeDate: dividend.occurred_at,
     }))
   }
   for (const goal of bundle.data.goals) {
@@ -190,9 +207,15 @@ export function effectiveTrades(trades: ExportRow[]): ExportRow[] {
     .sort((left, right) => String(left.occurred_at ?? '').localeCompare(String(right.occurred_at ?? '')))
 }
 
+export function effectiveCashDividends(dividends: ExportRow[]): ExportRow[] {
+  return dividends
+    .filter((dividend) => dividend.status !== 'superseded' && dividend.status !== 'voided')
+    .sort((left, right) => String(left.occurred_at ?? '').localeCompare(String(right.occurred_at ?? '')))
+}
+
 function readableCsvRow(row: ReadableRow): string {
   return [
-    [row.type, true], [row.market], [row.symbol, true], [row.side], [row.quantity], [row.price], [row.currency], [row.tradeDate],
+    [row.type, true], [row.market], [row.symbol, true], [row.side], [row.quantity], [row.price], [row.dividendAmount], [row.fee], [row.tax], [row.currency], [row.tradeDate],
     [row.targetType, true], [row.conditionType, true], [row.threshold], [row.conditionState], [row.goalName, true], [row.targetAmount], [row.currentAmount],
     [row.targetDate], [row.journalDate], [row.content, true], [row.aiSummary, true], [row.snapshotDate], [row.totalValue], [row.unrealizedPnl], [row.source, true], [row.updatedAt],
   ].map(([value, protectFormula]) => csvCell(value, protectFormula === true)).join(',')
