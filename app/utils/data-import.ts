@@ -2,7 +2,7 @@ import { isUuid } from './account.ts'
 import { parseAssetSnapshotRow } from './asset-snapshots.ts'
 import type { ExportBundle, ExportRow } from './data-export.ts'
 import { normalizeGoalDraft } from './goals.ts'
-import { dateInTaipei, parsePortfolioState, replayTrades, validateInitialDate, type CashDividend, type TransactionRecord } from './portfolio.ts'
+import { dateInTaipei, parsePortfolioState, replayTrades, validateInitialDate, type CashDividend, type CorporateEvent, type TransactionRecord } from './portfolio.ts'
 import { parseWatchConditionRow } from './watch-conditions.ts'
 
 export interface ImportPreview {
@@ -11,6 +11,7 @@ export interface ImportPreview {
   tradeCount: number
   activeTradeCount: number
   cashDividendCount: number
+  corporateEventCount: number
   baselineVersionCount: number
   ledgerSnapshotCount: number
   goalCount: number
@@ -27,7 +28,7 @@ export interface ParsedImportBackup {
 }
 
 const tradeStatuses = new Set(['active', 'superseded', 'voided'])
-const eventTypes = new Set(['baseline_set', 'baseline_corrected', 'trade_created', 'trade_edited', 'trade_voided', 'trade_restored', 'cash_dividend_created', 'cash_dividend_edited', 'cash_dividend_voided', 'cash_dividend_restored'])
+const eventTypes = new Set(['baseline_set', 'baseline_corrected', 'trade_created', 'trade_edited', 'trade_voided', 'trade_restored', 'cash_dividend_created', 'cash_dividend_edited', 'cash_dividend_voided', 'cash_dividend_restored', 'corporate_event_created', 'corporate_event_edited', 'corporate_event_voided', 'corporate_event_restored'])
 const dataStatusValues = new Set(['pending', 'success', 'partial', 'failed', 'skipped'])
 
 export function parseImportBackup(
@@ -44,6 +45,7 @@ export function parseImportBackup(
   const portfolio = data.portfolio === null ? null : requireRecord(data.portfolio, '投資組合')
   const trades = requireRows(data.trades, '交易')
   const cashDividends = requireRows(data.cashDividends ?? [], '現金股利')
+  const corporateEvents = requireRows(data.corporateEvents ?? [], '企業事件')
   const baselines = requireRows(data.portfolioBaselineVersions, '起算資產版本')
   const ledgerSnapshots = requireRows(data.portfolioLedgerSnapshots, '投組歷史快照')
   const goals = requireRows(data.goals, '生活目標')
@@ -53,12 +55,13 @@ export function parseImportBackup(
   const conclusions = requireRows(data.dailyAiConclusions, '每日 AI 結論')
   const journals = requireRows(data.journalEntries, '投資筆記')
 
-  const initialState = validatePortfolio(portfolio, trades, cashDividends, now)
+  const initialState = validatePortfolio(portfolio, trades, cashDividends, corporateEvents, now)
   validateTrades(trades, now)
   validateCashDividends(cashDividends, now)
+  validateCorporateEvents(corporateEvents, now)
   validateBaselines(baselines, portfolio, initialState)
-  validateLedgerReplay(initialState, trades, cashDividends, importBaselineDate(portfolio, baselines))
-  validateLedgerSnapshots(ledgerSnapshots, portfolio, initialState, trades, cashDividends)
+  validateLedgerReplay(initialState, trades, cashDividends, corporateEvents, importBaselineDate(portfolio, baselines))
+  validateLedgerSnapshots(ledgerSnapshots, portfolio, initialState, trades, cashDividends, corporateEvents)
   validateGoals(goals)
   validateWatchConditions(watchConditions)
   validateAssetSnapshots(assetSnapshots)
@@ -74,6 +77,7 @@ export function parseImportBackup(
       tradeCount: trades.length,
       activeTradeCount: trades.filter((trade) => trade.status === 'active').length,
       cashDividendCount: cashDividends.filter((dividend) => dividend.status === 'active').length,
+      corporateEventCount: corporateEvents.filter((event) => event.status === 'active').length,
       baselineVersionCount: baselines.length,
       ledgerSnapshotCount: ledgerSnapshots.length,
       goalCount: goals.length,
@@ -86,9 +90,9 @@ export function parseImportBackup(
   }
 }
 
-function validatePortfolio(portfolio: ExportRow | null, trades: ExportRow[], cashDividends: ExportRow[], now: Date) {
+function validatePortfolio(portfolio: ExportRow | null, trades: ExportRow[], cashDividends: ExportRow[], corporateEvents: ExportRow[], now: Date) {
   if (!portfolio) {
-    if (trades.length > 0 || cashDividends.length > 0) throw new Error('沒有投資組合時不能匯入投組資料。')
+    if (trades.length > 0 || cashDividends.length > 0 || corporateEvents.length > 0) throw new Error('沒有投資組合時不能匯入投組資料。')
     return null
   }
 
@@ -104,7 +108,7 @@ function validatePortfolio(portfolio: ExportRow | null, trades: ExportRow[], cas
   if (portfolio.state !== null && portfolio.state !== undefined) parsePortfolio(portfolio.state, '目前投資組合')
   validateVersion(portfolio.ledger_version, '投組資料版本', true)
   validateVersion(portfolio.initial_version, '起算資產版本', true)
-  if (!initialState && (trades.length > 0 || cashDividends.length > 0)) throw new Error('沒有起算資產時不能匯入投組資料。')
+  if (!initialState && (trades.length > 0 || cashDividends.length > 0 || corporateEvents.length > 0)) throw new Error('沒有起算資產時不能匯入投組資料。')
   return initialState
 }
 
@@ -183,7 +187,49 @@ function validateCashDividends(rows: ExportRow[], now: Date): void {
   }
 }
 
-function validateLedgerReplay(initialState: ReturnType<typeof parsePortfolio> | null, trades: ExportRow[], cashDividends: ExportRow[], baselineAt?: string): void {
+function validateCorporateEvents(rows: ExportRow[], now: Date): void {
+  const groups = new Map<string, { active: number; versions: Set<number> }>()
+  const byId = new Map<string, ExportRow>()
+  for (const event of rows) {
+    const id = requireUuid(event.id, '企業事件編號')
+    if (byId.has(id)) throw new Error('企業事件編號不可重複。')
+    byId.set(id, event)
+    if (!['stock_dividend', 'split', 'reverse_split', 'ex_right_ex_dividend'].includes(String(event.event_type))) throw new Error('企業事件類型無效。')
+    if (event.market !== 'TW' && event.market !== 'US') throw new Error('企業事件市場無效。')
+    if (event.currency !== (event.market === 'TW' ? 'TWD' : 'USD')) throw new Error('企業事件市場與幣別不一致。')
+    if (typeof event.symbol !== 'string' || !/^[A-Z0-9.-]{1,20}$/.test(event.symbol.trim().toUpperCase())) throw new Error('企業事件股票代號格式無效。')
+    const shareRatio = requireNonNegativeNumber(event.share_ratio ?? 0, '企業事件股數比例')
+    const cashAmount = requireNonNegativeNumber(event.cash_amount ?? 0, '企業事件現金金額')
+    if (event.event_type === 'stock_dividend' && shareRatio <= 0) throw new Error('股票股利比例必須大於 0。')
+    if (event.event_type === 'split' && shareRatio <= 1) throw new Error('拆股比例必須大於 1。')
+    if (event.event_type === 'reverse_split' && (shareRatio <= 0 || shareRatio >= 1)) throw new Error('合併比例必須介於 0 和 1 之間。')
+    if (event.event_type !== 'ex_right_ex_dividend' && cashAmount !== 0) throw new Error('只有除權息可以記錄現金金額。')
+    if (event.event_type === 'ex_right_ex_dividend' && shareRatio === 0 && cashAmount === 0) throw new Error('除權息至少要有股數比例或現金金額。')
+    if (!tradeStatuses.has(String(event.status))) throw new Error('企業事件狀態無效。')
+    const groupId = requireUuid(event.transaction_group_id, '企業事件群組編號')
+    const version = validateVersion(event.version, '企業事件版本', false)
+    const group = groups.get(groupId) ?? { active: 0, versions: new Set<number>() }
+    if (group.versions.has(version)) throw new Error('同一企業事件群組的版本不可重複。')
+    group.versions.add(version)
+    if (event.status === 'active') group.active += 1
+    if (group.active > 1) throw new Error('同一企業事件群組只能有一筆有效資料。')
+    groups.set(groupId, group)
+    const effectiveAt = requireTimestamp(event.effective_at, '企業事件生效日')
+    if (effectiveAt.getTime() > now.getTime()) throw new Error('企業事件生效日不能晚於現在。')
+    requireTimestamp(event.created_at, '企業事件建立時間')
+    if (event.previous_version_id !== null && event.previous_version_id !== undefined) requireUuid(event.previous_version_id, '前一企業事件編號')
+  }
+
+  for (const event of rows) {
+    if (event.previous_version_id === null || event.previous_version_id === undefined) continue
+    const previous = byId.get(String(event.previous_version_id))
+    if (!previous || previous.transaction_group_id !== event.transaction_group_id || Number(previous.version) >= Number(event.version)) {
+      throw new Error('企業事件版本鏈無效。')
+    }
+  }
+}
+
+function validateLedgerReplay(initialState: ReturnType<typeof parsePortfolio> | null, trades: ExportRow[], cashDividends: ExportRow[], corporateEvents: ExportRow[], baselineAt?: string): void {
   if (!initialState) return
   const activeTrades: TransactionRecord[] = trades
     .filter((trade) => trade.status === 'active')
@@ -213,8 +259,22 @@ function validateLedgerReplay(initialState: ReturnType<typeof parsePortfolio> | 
       createdAt: String(dividend.created_at),
       status: 'active',
     }))
+  const activeCorporateEvents: CorporateEvent[] = corporateEvents
+    .filter((event) => event.status === 'active')
+    .map((event) => ({
+      id: String(event.id),
+      eventType: event.event_type as CorporateEvent['eventType'],
+      market: event.market as CorporateEvent['market'],
+      symbol: String(event.symbol),
+      shareRatio: Number(event.share_ratio ?? 0),
+      cashAmount: Number(event.cash_amount ?? 0),
+      currency: event.currency as CorporateEvent['currency'],
+      effectiveAt: String(event.effective_at),
+      createdAt: String(event.created_at),
+      status: 'active',
+    }))
   try {
-    replayTrades(initialState, activeTrades, activeDividends, baselineAt)
+    replayTrades(initialState, activeTrades, activeDividends, baselineAt, activeCorporateEvents)
   } catch (error) {
     throw new Error(`交易資料無法重算：${error instanceof Error ? error.message : '資料內容不一致'}。`)
   }
@@ -246,10 +306,11 @@ function validateBaselines(rows: ExportRow[], portfolio: ExportRow | null, initi
   if (initialState && rows.length === 0) throw new Error('缺少起算資產版本。')
 }
 
-function validateLedgerSnapshots(rows: ExportRow[], portfolio: ExportRow | null, initialState: ReturnType<typeof parsePortfolio> | null, trades: ExportRow[], cashDividends: ExportRow[]): void {
+function validateLedgerSnapshots(rows: ExportRow[], portfolio: ExportRow | null, initialState: ReturnType<typeof parsePortfolio> | null, trades: ExportRow[], cashDividends: ExportRow[], corporateEvents: ExportRow[]): void {
   if (!portfolio && rows.length > 0) throw new Error('沒有投資組合時不能匯入投組歷史快照。')
   const tradeIds = new Set(trades.map((trade) => String(trade.id)))
   const cashDividendIds = new Set(cashDividends.map((dividend) => String(dividend.id)))
+  const corporateEventIds = new Set(corporateEvents.map((event) => String(event.id)))
   const versions = new Set<number>()
   for (const row of rows) {
     requireUuid(row.id, '投組歷史快照編號')
@@ -260,7 +321,9 @@ function validateLedgerSnapshots(rows: ExportRow[], portfolio: ExportRow | null,
     if (!eventTypes.has(String(row.event_type))) throw new Error('投組歷史事件無效。')
     if (row.trade_id !== null && row.trade_id !== undefined && !tradeIds.has(String(row.trade_id))) throw new Error('投組歷史快照的交易編號不存在。')
     if (row.cash_dividend_id !== null && row.cash_dividend_id !== undefined && !cashDividendIds.has(String(row.cash_dividend_id))) throw new Error('投組歷史快照的現金股利編號不存在。')
+    if (row.corporate_event_id !== null && row.corporate_event_id !== undefined && !corporateEventIds.has(String(row.corporate_event_id))) throw new Error('投組歷史快照的企業事件編號不存在。')
     if (String(row.event_type).startsWith('cash_dividend_') && (row.cash_dividend_id === null || row.cash_dividend_id === undefined)) throw new Error('現金股利歷史快照缺少對應資料。')
+    if (String(row.event_type).startsWith('corporate_event_') && (row.corporate_event_id === null || row.corporate_event_id === undefined)) throw new Error('企業事件歷史快照缺少對應資料。')
     parsePortfolio(row.state, '投組歷史狀態')
     requireTimestamp(row.created_at, '投組歷史建立時間')
   }

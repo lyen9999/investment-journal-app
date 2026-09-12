@@ -11,7 +11,7 @@ import { marketIndicatorKeys } from '../../app/utils/market-background.ts'
 import { parseDataDate, parsePrice } from './quotes.ts'
 
 export type MarketSnapshotStatus = 'ok' | 'unavailable'
-export type MarketSourceKey = 'twse' | 'twse_calculated' | 'tpex_calculated' | 'twse_tpex_calculated' | 'fred' | 'yahoo'
+export type MarketSourceKey = 'twse' | 'twse_calculated' | 'tpex_calculated' | 'twse_tpex_calculated' | 'fred' | 'yahoo' | 'sp500_constituents_yahoo'
 
 type NumericValue = number | string | null | undefined
 
@@ -41,6 +41,13 @@ export interface MarketSnapshotRow {
   breadth_data_date: string | null
   breadth_source: MarketSourceKey | string | null
   breadth_status: MarketSnapshotStatus | string
+  sp500_breadth_net: NumericValue
+  sp500_breadth_advancing: NumericValue
+  sp500_breadth_declining: NumericValue
+  sp500_breadth_unchanged: NumericValue
+  sp500_breadth_data_date: string | null
+  sp500_breadth_source: MarketSourceKey | string | null
+  sp500_breadth_status: MarketSnapshotStatus | string
 }
 
 interface MarketValue {
@@ -58,6 +65,27 @@ interface YahooChartResponse {
         quote?: Array<{ close?: Array<number | null> }>
       }
     } | null>
+  }
+}
+
+interface YahooSparkResponse {
+  spark?: {
+    result?: Array<{
+      response?: Array<{
+        timestamp?: number[]
+        indicators?: {
+          quote?: Array<{ close?: Array<number | null> }>
+        }
+      }>
+    }>
+  }
+}
+
+interface WikipediaWikitextResponse {
+  parse?: {
+    wikitext?: {
+      '*': string
+    }
   }
 }
 
@@ -83,6 +111,7 @@ export const MARKET_SOURCE_LABELS: Record<MarketSourceKey, string> = {
   twse_tpex_calculated: '臺灣證交所＋櫃買中心 OpenAPI 計算',
   fred: 'FRED',
   yahoo: 'Yahoo Finance（yfinance）',
+  sp500_constituents_yahoo: 'S&P 500 成分股清單＋Yahoo Finance',
 }
 
 const INDICATOR_META: Record<MarketIndicatorKey, { label: string; description: string }> = {
@@ -91,6 +120,7 @@ const INDICATOR_META: Record<MarketIndicatorKey, { label: string; description: s
   vix: { label: 'VIX', description: '市場波動指標，不是買賣訊號。' },
   nasdaq100: { label: 'Nasdaq 100', description: '美國大型科技與成長股市場每日收盤位置。' },
   breadth: { label: '市場廣度 Breadth', description: '台股當日上漲、下跌與平盤家數。' },
+  sp500Breadth: { label: 'S&P 500 Breadth', description: 'S&P 500 成分股當日上漲、下跌與平盤家數。' },
 }
 
 const SNAPSHOT_FIELDS = {
@@ -99,6 +129,22 @@ const SNAPSHOT_FIELDS = {
   vix: { value: 'vix_value', date: 'vix_data_date', source: 'vix_source', status: 'vix_status' },
   nasdaq100: { value: 'nasdaq100_value', date: 'nasdaq100_data_date', source: 'nasdaq100_source', status: 'nasdaq100_status' },
   breadth: { value: 'breadth_net', date: 'breadth_data_date', source: 'breadth_source', status: 'breadth_status' },
+  sp500Breadth: { value: 'sp500_breadth_net', date: 'sp500_breadth_data_date', source: 'sp500_breadth_source', status: 'sp500_breadth_status' },
+} as const
+
+type BreadthKey = 'breadth' | 'sp500Breadth'
+
+const BREADTH_FIELDS = {
+  breadth: {
+    advancing: 'breadth_advancing',
+    declining: 'breadth_declining',
+    unchanged: 'breadth_unchanged',
+  },
+  sp500Breadth: {
+    advancing: 'sp500_breadth_advancing',
+    declining: 'sp500_breadth_declining',
+    unchanged: 'sp500_breadth_unchanged',
+  },
 } as const
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -141,7 +187,7 @@ function isCompletedDailyClose(timestamp: number, market: 'TW' | 'US'): boolean 
 }
 
 function marketTimeZone(key: MarketIndicatorKey): string {
-  return key === 'sp500' || key === 'vix' || key === 'nasdaq100'
+  return key === 'sp500' || key === 'vix' || key === 'nasdaq100' || key === 'sp500Breadth'
     ? 'America/New_York'
     : 'Asia/Taipei'
 }
@@ -196,6 +242,63 @@ export function calculateMarketBreadthFromRows(
     value: breadth.advancing - breadth.declining,
     dataDate,
     source,
+    breadth,
+  }
+}
+
+export function parseSp500ConstituentSymbols(wikitext: string): string[] {
+  return [...new Set(
+    [...wikitext.matchAll(/\{\{(?:NyseSymbol|NasdaqSymbol|BZX link)\|([A-Z0-9.-]+)\}\}/g)]
+      .map((match) => match[1]?.replaceAll('.', '-'))
+      .filter((symbol): symbol is string => Boolean(symbol)),
+  )]
+}
+
+export function calculateSp500BreadthFromYahooResults(
+  results: unknown[],
+  expectedCount: number,
+  now = new Date(),
+): MarketValue | null {
+  if (expectedCount <= 0) return null
+
+  const changes: Array<{ dataDate: string; change: number }> = []
+  for (const result of results) {
+    if (!isRecord(result)) continue
+    const response = Array.isArray(result.response) && isRecord(result.response[0]) ? result.response[0] : null
+    const timestamps = Array.isArray(response?.timestamp) ? response.timestamp : []
+    const quote = response && isRecord(response.indicators) && Array.isArray(response.indicators.quote)
+      ? response.indicators.quote[0]
+      : null
+    const closes = isRecord(quote) && Array.isArray(quote.close) ? quote.close : []
+    const observations = timestamps
+      .map((timestamp, index) => {
+        const close = closes[index]
+        if (typeof timestamp !== 'number' || typeof close !== 'number' || !Number.isFinite(close)) return null
+        if (!isCompletedDailyClose(timestamp, 'US')) return null
+        return { timestamp, close, dataDate: localDate(timestamp, 'America/New_York') }
+      })
+      .filter((observation): observation is { timestamp: number; close: number; dataDate: string } => observation !== null)
+      .sort((left, right) => left.timestamp - right.timestamp)
+    const latest = observations.at(-1)
+    const previous = observations.at(-2)
+    if (!latest || !previous) continue
+    changes.push({ dataDate: latest.dataDate, change: latest.close - previous.close })
+  }
+
+  const dataDate = changes.map((change) => change.dataDate).sort().at(-1)
+  if (!dataDate || changes.length !== expectedCount || changes.some((change) => change.dataDate !== dataDate)) return null
+
+  const breadth = { advancing: 0, declining: 0, unchanged: 0 }
+  for (const change of changes) {
+    if (change.change > 0) breadth.advancing += 1
+    else if (change.change < 0) breadth.declining += 1
+    else breadth.unchanged += 1
+  }
+
+  return {
+    value: breadth.advancing - breadth.declining,
+    dataDate,
+    source: 'sp500_constituents_yahoo',
     breadth,
   }
 }
@@ -331,6 +434,51 @@ async function fetchYahooIndex(symbol: '^TWII' | '^GSPC' | '^VIX' | '^NDX', mark
   }
 }
 
+async function fetchSp500ConstituentSymbols(): Promise<string[]> {
+  try {
+    const response = await $fetch<WikipediaWikitextResponse>(
+      'https://en.wikipedia.org/w/api.php?action=parse&page=List_of_S%26P_500_companies&prop=wikitext&format=json',
+      { timeout: REQUEST_TIMEOUT },
+    )
+    const wikitext = response.parse?.wikitext?.['*']
+    return typeof wikitext === 'string' ? parseSp500ConstituentSymbols(wikitext) : []
+  } catch {
+    return []
+  }
+}
+
+async function fetchYahooSparkBatch(symbols: string[]): Promise<unknown[]> {
+  try {
+    const params = new URLSearchParams({
+      symbols: symbols.join(','),
+      range: '5d',
+      interval: '1d',
+      includePrePost: 'false',
+    })
+    const response = await $fetch<YahooSparkResponse>(
+      `https://query2.finance.yahoo.com/v7/finance/spark?${params.toString()}`,
+      { timeout: REQUEST_TIMEOUT },
+    )
+    return response.spark?.result ?? []
+  } catch {
+    return []
+  }
+}
+
+// ponytail: public constituent list + Yahoo closes keep the MVP dependency-free; use a licensed breadth feed when coverage or SLA matters.
+async function fetchSp500Breadth(): Promise<MarketValue | null> {
+  const symbols = await fetchSp500ConstituentSymbols()
+  if (symbols.length === 0) return null
+
+  const results: unknown[] = []
+  for (let index = 0; index < symbols.length; index += 20 * 8) {
+    const batches = Array.from({ length: 8 }, (_, offset) => symbols.slice(index + offset * 20, index + (offset + 1) * 20))
+      .filter((batch) => batch.length > 0)
+    results.push(...(await Promise.all(batches.map((batch) => fetchYahooSparkBatch(batch)))).flat())
+  }
+  return calculateSp500BreadthFromYahooResults(results, symbols.length)
+}
+
 async function fetchMarketValue(
   key: MarketIndicatorKey,
   fredApiKey: string | undefined,
@@ -338,6 +486,7 @@ async function fetchMarketValue(
 ): Promise<MarketValue | null> {
   if (key === 'taiwan') return taiwanValues?.taiwan ?? await fetchYahooIndex('^TWII', 'TW')
   if (key === 'breadth') return taiwanValues?.breadth ?? null
+  if (key === 'sp500Breadth') return await fetchSp500Breadth()
   if (key === 'sp500') return await fetchFredSeries('SP500', fredApiKey) ?? await fetchYahooIndex('^GSPC', 'US')
   if (key === 'nasdaq100') return await fetchYahooIndex('^NDX', 'US')
   return await fetchFredSeries('VIXCLS', fredApiKey) ?? await fetchYahooIndex('^VIX', 'US')
@@ -386,6 +535,13 @@ function emptySnapshot(snapshotDate: string): MarketSnapshotRow {
     breadth_data_date: null,
     breadth_source: null,
     breadth_status: 'unavailable',
+    sp500_breadth_net: null,
+    sp500_breadth_advancing: null,
+    sp500_breadth_declining: null,
+    sp500_breadth_unchanged: null,
+    sp500_breadth_data_date: null,
+    sp500_breadth_source: null,
+    sp500_breadth_status: 'unavailable',
   }
 }
 
@@ -401,7 +557,7 @@ function toNonNegativeInteger(value: NumericValue): number | null {
 }
 
 function sourcePriority(source: string | null): number {
-  return source === 'twse' || source === 'fred' ? 2 : source === 'yahoo' ? 1 : 0
+  return source === 'twse' || source === 'fred' ? 2 : source === 'yahoo' || source === 'sp500_constituents_yahoo' ? 1 : 0
 }
 
 function shouldReplaceIndicator(row: MarketSnapshotRow, key: MarketIndicatorKey, incoming: MarketValue): boolean {
@@ -414,10 +570,11 @@ function shouldReplaceIndicator(row: MarketSnapshotRow, key: MarketIndicatorKey,
   return sourcePriority(incoming.source) >= sourcePriority(typeof currentSource === 'string' ? currentSource : null)
 }
 
-function snapshotBreadth(row: MarketSnapshotRow): MarketBreadth | null {
-  const advancing = toNonNegativeInteger(row.breadth_advancing)
-  const declining = toNonNegativeInteger(row.breadth_declining)
-  const unchanged = toNonNegativeInteger(row.breadth_unchanged)
+function snapshotBreadth(row: MarketSnapshotRow, key: BreadthKey): MarketBreadth | null {
+  const fields = BREADTH_FIELDS[key]
+  const advancing = toNonNegativeInteger(row[fields.advancing])
+  const declining = toNonNegativeInteger(row[fields.declining])
+  const unchanged = toNonNegativeInteger(row[fields.unchanged])
   return advancing !== null && declining !== null && unchanged !== null
     ? { advancing, declining, unchanged }
     : null
@@ -434,16 +591,17 @@ export function mergeMarketSnapshot(
 
   for (const key of MARKET_KEYS) {
     const value = incoming[key]
-    if (!value || (key === 'breadth' && !value.breadth) || !shouldReplaceIndicator(row, key, value)) continue
+    if (!value || ((key === 'breadth' || key === 'sp500Breadth') && !value.breadth) || !shouldReplaceIndicator(row, key, value)) continue
     const fields = SNAPSHOT_FIELDS[key]
     row[fields.value] = value.value
     row[fields.date] = value.dataDate
     row[fields.source] = value.source
     row[fields.status] = 'ok'
-    if (key === 'breadth' && value.breadth) {
-      row.breadth_advancing = value.breadth.advancing
-      row.breadth_declining = value.breadth.declining
-      row.breadth_unchanged = value.breadth.unchanged
+    if ((key === 'breadth' || key === 'sp500Breadth') && value.breadth) {
+      const breadthFields = BREADTH_FIELDS[key]
+      row[breadthFields.advancing] = value.breadth.advancing
+      row[breadthFields.declining] = value.breadth.declining
+      row[breadthFields.unchanged] = value.breadth.unchanged
     }
     changed = true
   }
@@ -461,10 +619,10 @@ function isStructurallyCompleteMarketIndicator(row: MarketSnapshotRow, key: Mark
     typeof row[fields.source] === 'string' &&
     Boolean(row[fields.source]?.trim())
   if (!baseComplete) return false
-  if (key !== 'breadth') return true
+  if (key !== 'breadth' && key !== 'sp500Breadth') return true
 
-  const breadth = snapshotBreadth(row)
-  return breadth !== null && toNumber(row.breadth_net) === breadth.advancing - breadth.declining
+  const breadth = snapshotBreadth(row, key)
+  return breadth !== null && toNumber(row[fields.value]) === breadth.advancing - breadth.declining
 }
 
 export function isCompleteMarketIndicator(row: MarketSnapshotRow, key: MarketIndicatorKey, now = new Date()): boolean {
@@ -523,7 +681,7 @@ function buildIndicator(row: MarketSnapshotRow, rows: MarketSnapshotRow[], key: 
     dataDate: hasData ? dataDate : null,
     source: hasData && sourceKey ? MARKET_SOURCE_LABELS[sourceKey] ?? sourceKey : null,
     status,
-    breadth: hasData && key === 'breadth' ? snapshotBreadth(row) : null,
+    breadth: hasData && (key === 'breadth' || key === 'sp500Breadth') ? snapshotBreadth(row, key) : null,
   }
 }
 

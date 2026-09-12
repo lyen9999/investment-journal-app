@@ -17,9 +17,12 @@ import SnapshotRangeForm from './components/snapshots/SnapshotRangeForm.vue'
 import InitialPortfolioForm from './components/transactions/InitialPortfolioForm.vue'
 import CashDividendForm from './components/transactions/CashDividendForm.vue'
 import CashDividendList from './components/transactions/CashDividendList.vue'
+import CorporateEventForm from './components/transactions/CorporateEventForm.vue'
+import CorporateEventList from './components/transactions/CorporateEventList.vue'
 import RealizedPnlSummary from './components/transactions/RealizedPnlSummary.vue'
 import TradeForm from './components/transactions/TradeForm.vue'
 import TransactionList from './components/transactions/TransactionList.vue'
+import TechnicalAnalysisView from './components/technical-analysis/TechnicalAnalysisView.vue'
 import WatchConditionForm from './components/watch-conditions/WatchConditionForm.vue'
 import WatchConditionList from './components/watch-conditions/WatchConditionList.vue'
 import { useAccountApi } from './composables/useAccountApi'
@@ -27,6 +30,7 @@ import UiBadge from './components/ui/Badge.vue'
 import UiButton from './components/ui/Button.vue'
 import UiCard from './components/ui/Card.vue'
 import {
+  assertCorporateEventAtOrAfterBaseline,
   assertTradeAtOrAfterBaseline,
   calculatePortfolioSummary,
   calculateRealizedPnl,
@@ -100,6 +104,8 @@ import type {
   Currency,
   CashDividend,
   CashDividendDraft,
+  CorporateEvent,
+  CorporateEventDraft,
   Market,
   PortfolioSummary,
   PortfolioState,
@@ -169,6 +175,8 @@ interface LedgerMutation {
   previousTradeId?: string
   cashDividend?: CashDividend
   previousCashDividendId?: string
+  corporateEvent?: CorporateEvent
+  previousCorporateEventId?: string
 }
 
 function isRecord(value: unknown): value is Record<string, any> {
@@ -215,6 +223,26 @@ function mapCashDividendRow(dividend: Record<string, any>): CashDividend {
   }
 }
 
+function mapCorporateEventRow(event: Record<string, any>): CorporateEvent {
+  return {
+    id: String(event.id),
+    eventType: event.event_type,
+    market: event.market,
+    symbol: String(event.symbol),
+    shareRatio: Number(event.share_ratio ?? 0),
+    cashAmount: Number(event.cash_amount ?? 0),
+    currency: event.currency,
+    effectiveAt: String(event.effective_at),
+    createdAt: String(event.created_at),
+    transactionGroupId: String(event.transaction_group_id ?? event.id),
+    version: Number(event.version ?? 1),
+    status: event.status === 'superseded' || event.status === 'voided' ? event.status : 'active',
+    previousVersionId: event.previous_version_id ?? null,
+    voidedAt: event.voided_at ?? null,
+    voidReason: event.void_reason ?? null,
+  }
+}
+
 function parseLedgerMutation(value: unknown): LedgerMutation {
   if (!isRecord(value) || !isRecord(value.state)) {
     throw new Error('Supabase 未回傳完整的投資組合結果')
@@ -234,6 +262,8 @@ function parseLedgerMutation(value: unknown): LedgerMutation {
     previousTradeId: typeof value.previous_trade_id === 'string' ? value.previous_trade_id : undefined,
     cashDividend: isRecord(value.cash_dividend) ? mapCashDividendRow(value.cash_dividend) : undefined,
     previousCashDividendId: typeof value.previous_cash_dividend_id === 'string' ? value.previous_cash_dividend_id : undefined,
+    corporateEvent: isRecord(value.corporate_event) ? mapCorporateEventRow(value.corporate_event) : undefined,
+    previousCorporateEventId: typeof value.previous_corporate_event_id === 'string' ? value.previous_corporate_event_id : undefined,
   }
 }
 
@@ -423,6 +453,7 @@ const displayCurrencySaving = shallowRef(false)
 const displayCurrencyError = shallowRef('')
 const savingTrade = shallowRef(false)
 const savingCashDividend = shallowRef(false)
+const savingCorporateEvent = shallowRef(false)
 const settingInitialPortfolio = shallowRef(false)
 const isPreviewPortfolio = shallowRef(true)
 const portfolio = shallowRef<PortfolioState>(demoPortfolio)
@@ -433,17 +464,23 @@ const initialPortfolioVersion = shallowRef(0)
 const marketPrices = shallowRef<Record<string, number>>({ ...demoPrices })
 const transactions = shallowRef<TransactionRecord[]>([])
 const cashDividends = shallowRef<CashDividend[]>([])
+const corporateEvents = shallowRef<CorporateEvent[]>([])
 const showTradeForm = shallowRef(false)
 const showCashDividendForm = shallowRef(false)
+const showCorporateEventForm = shallowRef(false)
 const editingInitialPortfolio = shallowRef(false)
 const editingTransactionId = shallowRef<string | null>(null)
 const processingTransactionId = shallowRef<string | null>(null)
 const editingCashDividendId = shallowRef<string | null>(null)
 const processingCashDividendId = shallowRef<string | null>(null)
+const editingCorporateEventId = shallowRef<string | null>(null)
+const processingCorporateEventId = shallowRef<string | null>(null)
 const tradeError = shallowRef('')
 const tradeSuccess = shallowRef('')
 const cashDividendError = shallowRef('')
 const cashDividendSuccess = shallowRef('')
+const corporateEventError = shallowRef('')
+const corporateEventSuccess = shallowRef('')
 const journalEntries = shallowRef<JournalEntry[]>([])
 const journalLoading = shallowRef(false)
 const journalSaving = shallowRef(false)
@@ -489,12 +526,12 @@ const journalForm = reactive({
 })
 
 type ModuleKey = LayoutModuleKey
-type RouteSection = 'today' | ModuleKey | 'account' | 'admin'
+type RouteSection = 'today' | ModuleKey | 'technical-analysis' | 'account' | 'admin'
 
 const route = useRoute()
 const routeSection = computed<RouteSection>(() => {
   const section = route.path.split('/').filter(Boolean)[0]
-  const validSections: RouteSection[] = ['news', 'portfolio', 'goals', 'snapshots', 'transactions', 'notes', 'attention', 'market', 'account', 'admin']
+  const validSections: RouteSection[] = ['news', 'portfolio', 'goals', 'snapshots', 'transactions', 'notes', 'attention', 'market', 'technical-analysis', 'account', 'admin']
   return validSections.includes(section as RouteSection) ? section as RouteSection : 'today'
 })
 
@@ -509,6 +546,7 @@ const routePageMeta = computed(() => {
     notes: { kicker: '投資筆記', title: '把當下的想法留給未來的自己。', description: '今天沒有交易也可以寫，觀察和感受都值得留下。' },
     attention: { kicker: '需要留意', title: '哪些事想提醒自己回來看？', description: '設定一個條件，等每日收盤資料出現時再回來確認。' },
     market: { kicker: '市場背景', title: '今天的市場大概是什麼天氣？', description: '看主要指標和資料日期，先了解背景，再決定要不要做什麼。' },
+    'technical-analysis': { kicker: '技術分析', title: '把價格的變化攤開來看。', description: '用日、週、月線和常見指標觀察歷史資料，最多比較三個標的。' },
     account: { kicker: '我的帳號', title: '帳號和資料，都在這裡看。', description: '確認登入、儲存方式和帳號狀態。' },
     admin: { kicker: '管理者', title: '管理帳號和系統設定。', description: '只處理使用權限與運作狀態，不查看投資內容。' },
   }
@@ -1209,7 +1247,7 @@ const portfolioSummary = computed<PortfolioSummary | null>(() => {
 })
 
 const realizedPnlReport = computed(() => initialPortfolio.value
-  ? calculateRealizedPnl(initialPortfolio.value, transactions.value, initialPortfolioDate.value)
+  ? calculateRealizedPnl(initialPortfolio.value, transactions.value, initialPortfolioDate.value, corporateEvents.value)
   : null)
 
 const quoteSourceLabel = computed(() => {
@@ -1253,12 +1291,24 @@ const cashDividendCountLabel = computed(() =>
   currentCashDividendCount.value > 0 ? `${currentCashDividendCount.value} 筆` : '還沒有',
 )
 
+const currentCorporateEventCount = computed(() =>
+  corporateEvents.value.filter((event) => event.status !== 'superseded').length,
+)
+
+const corporateEventCountLabel = computed(() =>
+  currentCorporateEventCount.value > 0 ? `${currentCorporateEventCount.value} 筆` : '還沒有',
+)
+
 const editingTransaction = computed(() =>
   transactions.value.find((transaction) => transaction.id === editingTransactionId.value && transaction.status !== 'superseded' && transaction.status !== 'voided') ?? null,
 )
 
 const editingCashDividend = computed(() =>
   cashDividends.value.find((dividend) => dividend.id === editingCashDividendId.value && dividend.status !== 'superseded' && dividend.status !== 'voided') ?? null,
+)
+
+const editingCorporateEvent = computed(() =>
+  corporateEvents.value.find((event) => event.id === editingCorporateEventId.value && event.status !== 'superseded' && event.status !== 'voided') ?? null,
 )
 
 const goalCountLabel = computed(() =>
@@ -1526,15 +1576,21 @@ function resetPreviewState(): void {
   displayCurrencyError.value = ''
   transactions.value = []
   cashDividends.value = []
+  corporateEvents.value = []
   editingInitialPortfolio.value = false
   showTradeForm.value = false
   showCashDividendForm.value = false
+  showCorporateEventForm.value = false
   editingTransactionId.value = null
   processingTransactionId.value = null
   editingCashDividendId.value = null
   processingCashDividendId.value = null
+  editingCorporateEventId.value = null
+  processingCorporateEventId.value = null
   cashDividendError.value = ''
   cashDividendSuccess.value = ''
+  corporateEventError.value = ''
+  corporateEventSuccess.value = ''
   quoteLoading.value = false
   quoteError.value = ''
   quoteUpdatedAt.value = ''
@@ -2221,6 +2277,17 @@ async function loadCloudPortfolio(userId: string): Promise<void> {
 
       cashDividends.value = sortCashDividends((cloudCashDividends ?? []).map((dividend) => mapCashDividendRow(dividend)))
 
+      const { data: cloudCorporateEvents, error: corporateEventsError } = await supabase
+        .from('corporate_events')
+        .select('id, event_type, market, symbol, share_ratio, cash_amount, currency, effective_at, created_at, transaction_group_id, version, status, previous_version_id, voided_at, void_reason')
+        .eq('portfolio_id', cloudPortfolio.id)
+        .order('effective_at', { ascending: false })
+        .order('created_at', { ascending: false })
+
+      if (corporateEventsError) throw corporateEventsError
+
+      corporateEvents.value = sortCorporateEvents((cloudCorporateEvents ?? []).map((event) => mapCorporateEventRow(event)))
+
     }
 
     if (!exchangeRate.value) await loadExchangeRate()
@@ -2709,6 +2776,28 @@ async function persistCashDividend(draft: CashDividendDraft): Promise<LedgerMuta
   return parseLedgerMutation(data)
 }
 
+async function persistCorporateEvent(draft: CorporateEventDraft): Promise<LedgerMutation> {
+  if (!supabase || !currentUser.value) {
+    throw new Error('請先用 Google 登入。')
+  }
+
+  const currentPortfolioId = await ensureCloudPortfolio()
+  const { data, error } = await supabase.rpc('create_corporate_event_version', {
+    p_portfolio_id: currentPortfolioId,
+    p_event_type: draft.eventType,
+    p_market: draft.market,
+    p_symbol: draft.symbol.trim().toUpperCase(),
+    p_share_ratio: draft.shareRatio,
+    p_cash_amount: draft.cashAmount,
+    p_currency: draft.market === 'TW' ? 'TWD' : 'USD',
+    p_effective_at: draft.effectiveAt,
+    p_expected_ledger_version: ledgerVersion.value,
+  })
+
+  if (error) throw error
+  return parseLedgerMutation(data)
+}
+
 async function saveDisplayCurrency(next: Currency): Promise<void> {
   if (next !== 'TWD' && next !== 'USD') return
 
@@ -2754,7 +2843,9 @@ function toggleTradeForm(): void {
   }
   editingInitialPortfolio.value = false
   showCashDividendForm.value = false
+  showCorporateEventForm.value = false
   editingCashDividendId.value = null
+  editingCorporateEventId.value = null
   showTradeForm.value = !showTradeForm.value
   editingTransactionId.value = null
   tradeError.value = ''
@@ -2772,19 +2863,43 @@ function toggleCashDividendForm(): void {
   }
   editingInitialPortfolio.value = false
   showTradeForm.value = false
+  showCorporateEventForm.value = false
   editingTransactionId.value = null
+  editingCorporateEventId.value = null
   showCashDividendForm.value = !showCashDividendForm.value
   editingCashDividendId.value = null
   cashDividendError.value = ''
   cashDividendSuccess.value = ''
 }
 
-function startInitialPortfolioEdit(): void {
-  if (!initialPortfolio.value) return
+function toggleCorporateEventForm(): void {
+  if (!currentUser.value) {
+    corporateEventError.value = '請先用 Google 登入，才能記企業事件。'
+    return
+  }
+  if (!initialPortfolio.value) {
+    corporateEventError.value = '請先設定起始資產，才能記企業事件。'
+    return
+  }
+  editingInitialPortfolio.value = false
   showTradeForm.value = false
   showCashDividendForm.value = false
   editingTransactionId.value = null
   editingCashDividendId.value = null
+  showCorporateEventForm.value = !showCorporateEventForm.value
+  editingCorporateEventId.value = null
+  corporateEventError.value = ''
+  corporateEventSuccess.value = ''
+}
+
+function startInitialPortfolioEdit(): void {
+  if (!initialPortfolio.value) return
+  showTradeForm.value = false
+  showCashDividendForm.value = false
+  showCorporateEventForm.value = false
+  editingTransactionId.value = null
+  editingCashDividendId.value = null
+  editingCorporateEventId.value = null
   editingInitialPortfolio.value = true
   tradeError.value = ''
   tradeSuccess.value = ''
@@ -2811,6 +2926,14 @@ function sortCashDividends(records: CashDividend[]): CashDividend[] {
   )
 }
 
+function sortCorporateEvents(records: CorporateEvent[]): CorporateEvent[] {
+  return [...records].sort((left, right) =>
+    right.effectiveAt.localeCompare(left.effectiveAt) ||
+    right.createdAt.localeCompare(left.createdAt) ||
+    right.id.localeCompare(left.id),
+  )
+}
+
 function cancelTransactionEdit(): void {
   showTradeForm.value = false
   editingTransactionId.value = null
@@ -2823,7 +2946,9 @@ function startTransactionEdit(transaction: TransactionRecord): void {
   tradeSuccess.value = ''
   editingInitialPortfolio.value = false
   showCashDividendForm.value = false
+  showCorporateEventForm.value = false
   editingCashDividendId.value = null
+  editingCorporateEventId.value = null
   editingTransactionId.value = transaction.id
   showTradeForm.value = true
 }
@@ -2840,9 +2965,30 @@ function startCashDividendEdit(dividend: CashDividend): void {
   cashDividendSuccess.value = ''
   editingInitialPortfolio.value = false
   showTradeForm.value = false
+  showCorporateEventForm.value = false
   editingTransactionId.value = null
+  editingCorporateEventId.value = null
   editingCashDividendId.value = dividend.id
   showCashDividendForm.value = true
+}
+
+function cancelCorporateEventEdit(): void {
+  showCorporateEventForm.value = false
+  editingCorporateEventId.value = null
+  corporateEventError.value = ''
+}
+
+function startCorporateEventEdit(event: CorporateEvent): void {
+  if (event.status === 'voided' || event.status === 'superseded') return
+  corporateEventError.value = ''
+  corporateEventSuccess.value = ''
+  editingInitialPortfolio.value = false
+  showTradeForm.value = false
+  showCashDividendForm.value = false
+  editingTransactionId.value = null
+  editingCashDividendId.value = null
+  editingCorporateEventId.value = event.id
+  showCorporateEventForm.value = true
 }
 
 function applyLedgerMutation(mutation: LedgerMutation): void {
@@ -2864,7 +3010,7 @@ async function saveInitialPortfolio(state: PortfolioState, initialDate: string):
   try {
     const parsedInitialPortfolio = parsePortfolioState(state)
     const parsedInitialDate = validateInitialDate(initialDate)
-    replayTrades(parsedInitialPortfolio, transactions.value, cashDividends.value, parsedInitialDate)
+    replayTrades(parsedInitialPortfolio, transactions.value, cashDividends.value, parsedInitialDate, corporateEvents.value)
 
     if (!portfolioId.value) {
       const { data, error } = await supabase
@@ -2899,7 +3045,9 @@ async function saveInitialPortfolio(state: PortfolioState, initialDate: string):
     editingInitialPortfolio.value = false
     showTradeForm.value = false
     showCashDividendForm.value = false
+    showCorporateEventForm.value = false
     editingCashDividendId.value = null
+    editingCorporateEventId.value = null
     await loadMarketPrices(mutation.state)
     await refreshDailyAssetSnapshots(currentUser.value.id)
     tradeSuccess.value = initialPortfolioVersion.value > 1
@@ -2940,7 +3088,7 @@ async function submitTrade(draft: TradeDraft): Promise<void> {
         createdAt: new Date().toISOString(),
         status: 'active',
       },
-    ], cashDividends.value, initialPortfolioDate.value)
+    ], cashDividends.value, initialPortfolioDate.value, corporateEvents.value)
     const priceKey = holdingKey(trade.market, trade.symbol)
     const mutation = await persistTrade(trade, draft.occurredAt)
     if (!mutation.trade) throw new Error('雲端資料沒有回傳交易紀錄。')
@@ -2998,7 +3146,7 @@ async function updateTransaction(draft: TradeDraft): Promise<void> {
         version: (previousTrade.version ?? 1) + 1,
         status: 'active',
       },
-    ], cashDividends.value, initialPortfolioDate.value)
+    ], cashDividends.value, initialPortfolioDate.value, corporateEvents.value)
     const { data, error } = await supabase.rpc('edit_trade_version', {
       p_portfolio_id: portfolioId.value,
       p_trade_id: previousTrade.id,
@@ -3051,7 +3199,7 @@ async function voidTransaction(transaction: TransactionRecord): Promise<void> {
     const nextTransactions = transactions.value.map((item) => item.id === transaction.id
       ? { ...item, status: 'voided' as const, voidedAt: new Date().toISOString() }
       : item)
-    replayTrades(initialPortfolio.value, nextTransactions, cashDividends.value, initialPortfolioDate.value)
+    replayTrades(initialPortfolio.value, nextTransactions, cashDividends.value, initialPortfolioDate.value, corporateEvents.value)
     const { data, error } = await supabase.rpc('void_trade_version', {
       p_portfolio_id: portfolioId.value,
       p_trade_id: transaction.id,
@@ -3096,7 +3244,7 @@ async function restoreTransaction(transaction: TransactionRecord): Promise<void>
       voidReason: null,
     }
     assertTradeAtOrAfterBaseline(restoredTransaction.occurredAt, initialPortfolioDate.value)
-    replayTrades(initialPortfolio.value, [...transactions.value, restoredTransaction], cashDividends.value, initialPortfolioDate.value)
+    replayTrades(initialPortfolio.value, [...transactions.value, restoredTransaction], cashDividends.value, initialPortfolioDate.value, corporateEvents.value)
     const { data, error } = await supabase.rpc('restore_trade_version', {
       p_portfolio_id: portfolioId.value,
       p_trade_id: transaction.id,
@@ -3150,7 +3298,7 @@ async function submitCashDividend(draft: CashDividendDraft): Promise<void> {
       createdAt: new Date().toISOString(),
       status: 'active',
     }
-    replayTrades(initialPortfolio.value, transactions.value, [...cashDividends.value, dividend], initialPortfolioDate.value)
+    replayTrades(initialPortfolio.value, transactions.value, [...cashDividends.value, dividend], initialPortfolioDate.value, corporateEvents.value)
     const mutation = await persistCashDividend(draft)
     if (!mutation.cashDividend) throw new Error('雲端資料沒有回傳現金股利紀錄。')
 
@@ -3201,7 +3349,7 @@ async function updateCashDividend(draft: CashDividendDraft): Promise<void> {
       version: (previousDividend.version ?? 1) + 1,
       status: 'active',
     }
-    replayTrades(initialPortfolio.value, transactions.value, [...nextDividends, pendingDividend], initialPortfolioDate.value)
+    replayTrades(initialPortfolio.value, transactions.value, [...nextDividends, pendingDividend], initialPortfolioDate.value, corporateEvents.value)
     const { data, error } = await supabase.rpc('edit_cash_dividend_version', {
       p_portfolio_id: portfolioId.value,
       p_cash_dividend_id: previousDividend.id,
@@ -3249,7 +3397,7 @@ async function voidCashDividend(dividend: CashDividend): Promise<void> {
     const nextDividends = cashDividends.value.map((item) => item.id === dividend.id
       ? { ...item, status: 'voided' as const, voidedAt: new Date().toISOString() }
       : item)
-    replayTrades(initialPortfolio.value, transactions.value, nextDividends, initialPortfolioDate.value)
+    replayTrades(initialPortfolio.value, transactions.value, nextDividends, initialPortfolioDate.value, corporateEvents.value)
     const { data, error } = await supabase.rpc('void_cash_dividend_version', {
       p_portfolio_id: portfolioId.value,
       p_cash_dividend_id: dividend.id,
@@ -3294,7 +3442,7 @@ async function restoreCashDividend(dividend: CashDividend): Promise<void> {
       voidReason: null,
     }
     assertTradeAtOrAfterBaseline(restoredDividend.occurredAt, initialPortfolioDate.value)
-    replayTrades(initialPortfolio.value, transactions.value, [...cashDividends.value, restoredDividend], initialPortfolioDate.value)
+    replayTrades(initialPortfolio.value, transactions.value, [...cashDividends.value, restoredDividend], initialPortfolioDate.value, corporateEvents.value)
     const { data, error } = await supabase.rpc('restore_cash_dividend_version', {
       p_portfolio_id: portfolioId.value,
       p_cash_dividend_id: dividend.id,
@@ -3318,6 +3466,211 @@ async function restoreCashDividend(dividend: CashDividend): Promise<void> {
   } finally {
     processingCashDividendId.value = null
   }
+}
+
+async function submitCorporateEvent(draft: CorporateEventDraft): Promise<void> {
+  corporateEventError.value = ''
+  corporateEventSuccess.value = ''
+
+  if (authLoading.value || dataLoading.value) {
+    corporateEventError.value = '正在確認登入和資料狀態，請等一下再試。'
+    return
+  }
+  if (!supabase || !currentUser.value) {
+    corporateEventError.value = '請先用 Google 登入，才能儲存企業事件。'
+    return
+  }
+
+  savingCorporateEvent.value = true
+  try {
+    if (!initialPortfolio.value) throw new Error('請先設定起始資產。')
+    assertCorporateEventAtOrAfterBaseline(draft.effectiveAt, initialPortfolioDate.value)
+    const event: CorporateEvent = {
+      id: 'pending-corporate-event',
+      eventType: draft.eventType,
+      market: draft.market,
+      symbol: draft.symbol.trim().toUpperCase(),
+      shareRatio: draft.shareRatio,
+      cashAmount: draft.cashAmount,
+      currency: draft.market === 'TW' ? 'TWD' : 'USD',
+      effectiveAt: draft.effectiveAt,
+      createdAt: new Date().toISOString(),
+      status: 'active',
+    }
+    replayTrades(initialPortfolio.value, transactions.value, cashDividends.value, initialPortfolioDate.value, [...corporateEvents.value, event])
+    const mutation = await persistCorporateEvent(draft)
+    if (!mutation.corporateEvent) throw new Error('雲端資料沒有回傳企業事件紀錄。')
+
+    isPreviewPortfolio.value = false
+    applyLedgerMutation(mutation)
+    corporateEvents.value = sortCorporateEvents([...corporateEvents.value, mutation.corporateEvent])
+    void (async () => {
+      await loadMarketPrices(mutation.state)
+      if (currentUser.value) await refreshDailyAssetSnapshots(currentUser.value.id)
+      await loadTodayConclusion()
+    })()
+    corporateEventSuccess.value = `${mutation.corporateEvent.symbol} 的${corporateEventLabel(mutation.corporateEvent.eventType)}已記下。`
+    showCorporateEventForm.value = false
+  } catch (error) {
+    corporateEventError.value = error instanceof Error ? error.message : '企業事件儲存不了，請檢查輸入內容。'
+  } finally {
+    savingCorporateEvent.value = false
+  }
+}
+
+async function updateCorporateEvent(draft: CorporateEventDraft): Promise<void> {
+  if (!supabase || !currentUser.value || !portfolioId.value || !initialPortfolio.value || !editingCorporateEvent.value) {
+    corporateEventError.value = '請先用 Google 登入並設定起始資產。'
+    return
+  }
+
+  corporateEventError.value = ''
+  corporateEventSuccess.value = ''
+  savingCorporateEvent.value = true
+  try {
+    const previousEvent = editingCorporateEvent.value
+    assertCorporateEventAtOrAfterBaseline(draft.effectiveAt, initialPortfolioDate.value)
+    const nextEvents = corporateEvents.value.map((event) => event.id === previousEvent.id
+      ? { ...event, status: 'superseded' as const }
+      : event)
+    const pendingEvent: CorporateEvent = {
+      id: 'pending-corporate-event-edit',
+      eventType: draft.eventType,
+      market: draft.market,
+      symbol: draft.symbol.trim().toUpperCase(),
+      shareRatio: draft.shareRatio,
+      cashAmount: draft.cashAmount,
+      currency: draft.market === 'TW' ? 'TWD' : 'USD',
+      effectiveAt: draft.effectiveAt,
+      createdAt: new Date().toISOString(),
+      transactionGroupId: previousEvent.transactionGroupId,
+      version: (previousEvent.version ?? 1) + 1,
+      status: 'active',
+    }
+    replayTrades(initialPortfolio.value, transactions.value, cashDividends.value, initialPortfolioDate.value, [...nextEvents, pendingEvent])
+    const { data, error } = await supabase.rpc('edit_corporate_event_version', {
+      p_portfolio_id: portfolioId.value,
+      p_corporate_event_id: previousEvent.id,
+      p_event_type: draft.eventType,
+      p_market: draft.market,
+      p_symbol: draft.symbol.trim().toUpperCase(),
+      p_share_ratio: draft.shareRatio,
+      p_cash_amount: draft.cashAmount,
+      p_currency: draft.market === 'TW' ? 'TWD' : 'USD',
+      p_effective_at: draft.effectiveAt,
+      p_expected_ledger_version: ledgerVersion.value,
+    })
+    if (error) throw error
+    const mutation = parseLedgerMutation(data)
+    if (!mutation.corporateEvent) throw new Error('雲端資料沒有回傳更新後的企業事件紀錄。')
+
+    applyLedgerMutation(mutation)
+    corporateEvents.value = sortCorporateEvents([
+      ...corporateEvents.value.map((event) => event.id === (mutation.previousCorporateEventId ?? previousEvent.id)
+        ? { ...event, status: 'superseded' as const }
+        : event),
+      mutation.corporateEvent,
+    ])
+    cancelCorporateEventEdit()
+    corporateEventSuccess.value = '企業事件已更新，投資組合重新算好了。'
+    void loadMarketPrices(mutation.state)
+  } catch (error) {
+    corporateEventError.value = error instanceof Error ? error.message : '企業事件目前更新不了。'
+  } finally {
+    savingCorporateEvent.value = false
+  }
+}
+
+async function voidCorporateEvent(event: CorporateEvent): Promise<void> {
+  if (!supabase || !currentUser.value || !portfolioId.value || !initialPortfolio.value) {
+    corporateEventError.value = '請先用 Google 登入並設定起始資產。'
+    return
+  }
+  if (event.status === 'voided' || event.status === 'superseded') return
+  if (!window.confirm(`要把 ${event.symbol} 的這筆企業事件作廢嗎？資料會保留，之後也能恢復。`)) return
+
+  corporateEventError.value = ''
+  corporateEventSuccess.value = ''
+  processingCorporateEventId.value = event.id
+  try {
+    const nextEvents = corporateEvents.value.map((item) => item.id === event.id
+      ? { ...item, status: 'voided' as const, voidedAt: new Date().toISOString() }
+      : item)
+    replayTrades(initialPortfolio.value, transactions.value, cashDividends.value, initialPortfolioDate.value, nextEvents)
+    const { data, error } = await supabase.rpc('void_corporate_event_version', {
+      p_portfolio_id: portfolioId.value,
+      p_corporate_event_id: event.id,
+      p_expected_ledger_version: ledgerVersion.value,
+    })
+    if (error) throw error
+    const mutation = parseLedgerMutation(data)
+    if (!mutation.corporateEvent) throw new Error('雲端資料沒有回傳作廢後的企業事件紀錄。')
+
+    applyLedgerMutation(mutation)
+    corporateEvents.value = corporateEvents.value.map((item) => item.id === event.id ? mutation.corporateEvent! : item)
+    if (editingCorporateEventId.value === event.id) cancelCorporateEventEdit()
+    corporateEventSuccess.value = '企業事件已作廢，投資組合重新算好了。'
+    void loadMarketPrices(mutation.state)
+  } catch (error) {
+    corporateEventError.value = error instanceof Error ? error.message : '企業事件目前作廢不了。'
+  } finally {
+    processingCorporateEventId.value = null
+  }
+}
+
+async function restoreCorporateEvent(event: CorporateEvent): Promise<void> {
+  if (!supabase || !currentUser.value || !portfolioId.value || !initialPortfolio.value) {
+    corporateEventError.value = '請先用 Google 登入並設定起始資產。'
+    return
+  }
+  if (event.status !== 'voided') return
+
+  corporateEventError.value = ''
+  corporateEventSuccess.value = ''
+  processingCorporateEventId.value = event.id
+  try {
+    const restoredEvent: CorporateEvent = {
+      ...event,
+      id: 'pending-corporate-event-restore',
+      createdAt: new Date().toISOString(),
+      status: 'active',
+      version: (event.version ?? 1) + 1,
+      previousVersionId: event.id,
+      voidedAt: null,
+      voidReason: null,
+    }
+    assertCorporateEventAtOrAfterBaseline(restoredEvent.effectiveAt, initialPortfolioDate.value)
+    replayTrades(initialPortfolio.value, transactions.value, cashDividends.value, initialPortfolioDate.value, [...corporateEvents.value, restoredEvent])
+    const { data, error } = await supabase.rpc('restore_corporate_event_version', {
+      p_portfolio_id: portfolioId.value,
+      p_corporate_event_id: event.id,
+      p_expected_ledger_version: ledgerVersion.value,
+    })
+    if (error) throw error
+    const mutation = parseLedgerMutation(data)
+    if (!mutation.corporateEvent) throw new Error('雲端資料沒有回傳恢復後的企業事件紀錄。')
+
+    applyLedgerMutation(mutation)
+    corporateEvents.value = sortCorporateEvents([
+      ...corporateEvents.value.map((item) => item.id === (mutation.previousCorporateEventId ?? event.id)
+        ? { ...item, status: 'superseded' as const }
+        : item),
+      mutation.corporateEvent,
+    ])
+    corporateEventSuccess.value = '企業事件已恢復為有效版本，投資組合重新算好了。'
+    void loadMarketPrices(mutation.state)
+  } catch (error) {
+    corporateEventError.value = error instanceof Error ? error.message : '企業事件目前恢復不了。'
+  } finally {
+    processingCorporateEventId.value = null
+  }
+}
+
+function corporateEventLabel(eventType: CorporateEvent['eventType']): string {
+  return eventType === 'stock_dividend' ? '股票股利'
+    : eventType === 'split' ? '拆股'
+      : eventType === 'reverse_split' ? '合併'
+        : '除權息'
 }
 
 async function signInWithGoogle(): Promise<void> {
@@ -3427,6 +3780,7 @@ onUnmounted(() => {
         <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'notes' }" to="/notes" :aria-current="routeSection === 'notes' ? 'page' : undefined">投資筆記</NuxtLink>
         <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'transactions' }" to="/transactions" :aria-current="routeSection === 'transactions' ? 'page' : undefined">交易紀錄</NuxtLink>
         <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'market' }" to="/market" :aria-current="routeSection === 'market' ? 'page' : undefined">市場背景</NuxtLink>
+        <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'technical-analysis' }" to="/technical-analysis" :aria-current="routeSection === 'technical-analysis' ? 'page' : undefined">技術分析</NuxtLink>
         <NuxtLink v-if="currentUser" class="nav-link" :class="{ 'nav-link-active': routeSection === 'account' }" to="/account" :aria-current="routeSection === 'account' ? 'page' : undefined">我的帳號</NuxtLink>
         <NuxtLink v-if="currentUser && isAdmin" class="nav-link" :class="{ 'nav-link-active': routeSection === 'admin' }" to="/admin" :aria-current="routeSection === 'admin' ? 'page' : undefined">管理帳號與系統</NuxtLink>
       </nav>
@@ -3559,6 +3913,7 @@ onUnmounted(() => {
           v-if="routeSection === 'admin'"
           :current-user-id="currentUser?.id ?? null"
         />
+        <TechnicalAnalysisView v-if="routeSection === 'technical-analysis'" />
         <UiCard
           as="section"
           v-if="shouldRenderModule('summary')"
@@ -4018,6 +4373,41 @@ onUnmounted(() => {
               @restore="restoreCashDividend"
             />
             <p class="footnote">現金股利使用你輸入的實際入帳總額；不自動推估每股股利、預扣稅或其他公司事件。</p>
+          </div>
+
+          <div class="cash-dividend-module corporate-event-module">
+            <div class="cash-dividend-head">
+              <div>
+                <h3>企業事件</h3>
+                <p>記下股票股利、拆股／合併或除權息；系統會按生效時間重算後續持股、現金與交易成本。</p>
+              </div>
+              <div class="portfolio-actions">
+                <button class="portfolio-button" type="button" @click="toggleCorporateEventForm">
+                  {{ showCorporateEventForm ? '收起設定' : '記一筆企業事件' }}
+                </button>
+                <span class="tag">{{ corporateEventCountLabel }}</span>
+              </div>
+            </div>
+            <CorporateEventForm
+              v-if="showCorporateEventForm && currentUser && initialPortfolio"
+              :event="editingCorporateEvent"
+              :saving="savingCorporateEvent || authLoading || dataLoading"
+              :error="corporateEventError"
+              :minimum-date="initialPortfolioDate"
+              @save="editingCorporateEvent ? updateCorporateEvent($event) : submitCorporateEvent($event)"
+              @cancel="cancelCorporateEventEdit"
+            />
+            <p v-else-if="corporateEventError" class="form-message form-message-error" role="alert">{{ corporateEventError }}</p>
+            <p v-if="corporateEventSuccess" class="form-message form-message-success" role="status">{{ corporateEventSuccess }}</p>
+            <CorporateEventList
+              :events="corporateEvents"
+              :processing-id="processingCorporateEventId"
+              :editable="Boolean(currentUser && initialPortfolio)"
+              @edit="startCorporateEventEdit"
+              @void="voidCorporateEvent"
+              @restore="restoreCorporateEvent"
+            />
+            <p class="footnote">原始企業事件會保留；編輯會建立新版，作廢不會刪除紀錄。除權息現金金額以實際入帳總額記錄。</p>
           </div>
         </section>
 
@@ -6705,6 +7095,7 @@ onUnmounted(() => {
       .nav-link:nth-child(7) { background: #f0e3d9; transform: translateX(-2px) rotate(-0.8deg); }
       .nav-link:nth-child(8) { background: #e8eef0; transform: translateX(-5px) rotate(0.8deg); }
       .nav-link:nth-child(9) { background: #e6e9df; transform: translateX(-3px) rotate(-0.6deg); }
+      .nav-link:nth-child(10) { background: #e8eef0; transform: translateX(-6px) rotate(0.7deg); }
 
       .nav-link:hover,
       .nav-link:focus-visible {

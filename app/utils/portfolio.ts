@@ -94,6 +94,35 @@ export interface CashDividendDraft {
   occurredAt: string
 }
 
+export type CorporateEventType = 'stock_dividend' | 'split' | 'reverse_split' | 'ex_right_ex_dividend'
+
+export interface CorporateEvent {
+  id: string
+  eventType: CorporateEventType
+  market: Market
+  symbol: string
+  shareRatio: number
+  cashAmount: number
+  currency: Currency
+  effectiveAt: string
+  createdAt: string
+  status?: TransactionStatus
+  transactionGroupId?: string
+  version?: number
+  previousVersionId?: string | null
+  voidedAt?: string | null
+  voidReason?: string | null
+}
+
+export interface CorporateEventDraft {
+  eventType: CorporateEventType
+  market: Market
+  symbol: string
+  shareRatio: number
+  cashAmount: number
+  effectiveAt: string
+}
+
 export interface RealizedPnlEntry {
   id: string
   createdAt: string
@@ -339,10 +368,73 @@ export function applyCashDividend(
   }
 }
 
+export function applyCorporateEvent(
+  portfolio: PortfolioState,
+  event: Pick<CorporateEvent, 'eventType' | 'market' | 'symbol' | 'shareRatio' | 'cashAmount' | 'currency'>,
+): PortfolioState {
+  if (!['stock_dividend', 'split', 'reverse_split', 'ex_right_ex_dividend'].includes(event.eventType)) {
+    throw new Error('企業事件類型無效')
+  }
+  if (event.market !== 'TW' && event.market !== 'US') {
+    throw new Error('市場無效')
+  }
+  if (event.currency !== 'TWD' && event.currency !== 'USD') {
+    throw new Error('企業事件幣別無效')
+  }
+  if ((event.market === 'TW' && event.currency !== 'TWD') || (event.market === 'US' && event.currency !== 'USD')) {
+    throw new Error('市場與企業事件幣別不一致')
+  }
+  if (typeof event.symbol !== 'string' || !event.symbol.trim()) {
+    throw new Error('股票代號不可為空白')
+  }
+
+  const shareRatio = event.shareRatio
+  const cashAmount = event.cashAmount
+  assertNonNegative(shareRatio, '企業事件股數比例')
+  assertNonNegative(cashAmount, '企業事件現金金額')
+  if (event.eventType === 'stock_dividend' && shareRatio <= 0) {
+    throw new Error('股票股利比例必須大於 0')
+  }
+  if (event.eventType === 'split' && shareRatio <= 1) {
+    throw new Error('拆股比例必須大於 1')
+  }
+  if (event.eventType === 'reverse_split' && (shareRatio <= 0 || shareRatio >= 1)) {
+    throw new Error('合併比例必須介於 0 和 1 之間')
+  }
+  if (event.eventType !== 'ex_right_ex_dividend' && cashAmount !== 0) {
+    throw new Error('只有除權息可以記錄現金金額')
+  }
+  if (event.eventType === 'ex_right_ex_dividend' && shareRatio === 0 && cashAmount === 0) {
+    throw new Error('除權息至少要有股數比例或現金金額')
+  }
+
+  const next: PortfolioState = {
+    holdings: portfolio.holdings.map((holding) => ({ ...holding })),
+    cash: { ...portfolio.cash },
+  }
+  const symbol = event.symbol.trim().toUpperCase()
+  const holding = next.holdings.find(
+    (item) => item.market === event.market && item.symbol === symbol,
+  )
+  if (!holding) return next
+  if (holding.currency !== event.currency) {
+    throw new Error('企業事件幣別與目前持股不一致')
+  }
+
+  const shareMultiplier = event.eventType === 'split' || event.eventType === 'reverse_split'
+    ? shareRatio
+    : 1 + shareRatio
+  holding.quantity *= shareMultiplier
+  holding.averageCost /= shareMultiplier
+  if (cashAmount > 0) next.cash[event.currency] = (next.cash[event.currency] ?? 0) + cashAmount
+  return next
+}
+
 export function calculateRealizedPnl(
   initialPortfolio: PortfolioState,
   transactions: TransactionRecord[],
   baselineAt?: string | null,
+  corporateEvents: CorporateEvent[] = [],
 ): RealizedPnlReport {
   const totals: Record<Currency, RealizedPnlTotal> = {
     TWD: emptyRealizedPnlTotal('TWD'),
@@ -351,8 +443,14 @@ export function calculateRealizedPnl(
   const entries: RealizedPnlEntry[] = []
   let currentPortfolio = initialPortfolio
 
-  for (const transaction of orderedActiveTransactions(transactions)) {
-    if (isBeforeBaseline(transaction.occurredAt, baselineAt)) continue
+  for (const item of orderedLedgerEvents(transactions, [], corporateEvents, baselineAt)) {
+    if (item.kind === 'corporate_event') {
+      currentPortfolio = applyCorporateEvent(currentPortfolio, item.event)
+      continue
+    }
+    if (item.kind !== 'trade') continue
+
+    const transaction = item.event
 
     const symbol = transaction.symbol.trim().toUpperCase()
     if (transaction.side === 'sell') {
@@ -418,24 +516,14 @@ export function replayTrades(
   transactions: TransactionRecord[],
   cashDividends: CashDividend[] = [],
   baselineAt?: string | null,
+  corporateEvents: CorporateEvent[] = [],
 ): PortfolioState {
-  const events = [
-    ...orderedActiveTransactions(transactions)
-      .filter((transaction) => !isBeforeBaseline(transaction.occurredAt, baselineAt))
-      .map((transaction) => ({ kind: 'trade' as const, event: transaction })),
-    ...cashDividends
-      .filter((dividend) => dividend.status !== 'superseded' && dividend.status !== 'voided')
-      .filter((dividend) => !isBeforeBaseline(dividend.occurredAt, baselineAt))
-      .map((dividend) => ({ kind: 'cash_dividend' as const, event: dividend })),
-  ].sort((left, right) =>
-    left.event.occurredAt.localeCompare(right.event.occurredAt) ||
-    left.event.createdAt.localeCompare(right.event.createdAt) ||
-    left.event.id.localeCompare(right.event.id),
-  )
-
-  return events.reduce<PortfolioState>((state, item) =>
-    item.kind === 'trade' ? applyTrade(state, item.event) : applyCashDividend(state, item.event),
-  initialPortfolio)
+  return orderedLedgerEvents(transactions, cashDividends, corporateEvents, baselineAt)
+    .reduce<PortfolioState>((state, item) => {
+      if (item.kind === 'trade') return applyTrade(state, item.event)
+      if (item.kind === 'cash_dividend') return applyCashDividend(state, item.event)
+      return applyCorporateEvent(state, item.event)
+    }, initialPortfolio)
 }
 
 function orderedActiveTransactions(transactions: TransactionRecord[]): TransactionRecord[] {
@@ -445,6 +533,32 @@ function orderedActiveTransactions(transactions: TransactionRecord[]): Transacti
 }
 
 type ChronologicalRecord = Pick<TransactionRecord, 'id' | 'occurredAt' | 'createdAt'>
+
+type ReplayEvent =
+  | { kind: 'trade'; event: TransactionRecord; occurredAt: string; createdAt: string; id: string }
+  | { kind: 'cash_dividend'; event: CashDividend; occurredAt: string; createdAt: string; id: string }
+  | { kind: 'corporate_event'; event: CorporateEvent; occurredAt: string; createdAt: string; id: string }
+
+function orderedLedgerEvents(
+  transactions: TransactionRecord[],
+  cashDividends: CashDividend[],
+  corporateEvents: CorporateEvent[],
+  baselineAt?: string | null,
+): ReplayEvent[] {
+  return [
+    ...orderedActiveTransactions(transactions)
+      .filter((transaction) => !isBeforeBaseline(transaction.occurredAt, baselineAt))
+      .map((transaction) => ({ kind: 'trade' as const, event: transaction, occurredAt: transaction.occurredAt, createdAt: transaction.createdAt, id: transaction.id })),
+    ...cashDividends
+      .filter((dividend) => dividend.status !== 'superseded' && dividend.status !== 'voided')
+      .filter((dividend) => !isBeforeBaseline(dividend.occurredAt, baselineAt))
+      .map((dividend) => ({ kind: 'cash_dividend' as const, event: dividend, occurredAt: dividend.occurredAt, createdAt: dividend.createdAt, id: dividend.id })),
+    ...corporateEvents
+      .filter((event) => event.status !== 'superseded' && event.status !== 'voided')
+      .filter((event) => !isBeforeBaseline(event.effectiveAt, baselineAt))
+      .map((event) => ({ kind: 'corporate_event' as const, event, occurredAt: event.effectiveAt, createdAt: event.createdAt, id: event.id })),
+  ].sort(compareChronologicalAsc)
+}
 
 function compareChronologicalAsc(left: ChronologicalRecord, right: ChronologicalRecord): number {
   return left.occurredAt.localeCompare(right.occurredAt) ||
@@ -476,6 +590,15 @@ export function assertTradeAtOrAfterBaseline(
 ): void {
   if (isBeforeBaseline(occurredAt, baselineAt)) {
     throw new Error('交易日期早於投資組合起算時間，請改用觀察筆記。')
+  }
+}
+
+export function assertCorporateEventAtOrAfterBaseline(
+  effectiveAt: string,
+  baselineAt?: string | null,
+): void {
+  if (isBeforeBaseline(effectiveAt, baselineAt)) {
+    throw new Error('企業事件生效日早於投資組合起算時間，請改用觀察筆記。')
   }
 }
 

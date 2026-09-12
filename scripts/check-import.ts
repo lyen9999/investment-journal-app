@@ -53,6 +53,25 @@ const backup = buildExportBundle({
     voided_at: null,
     void_reason: null,
   }],
+  corporateEvents: [{
+    id: '00000000-0000-4000-8000-000000000017',
+    portfolio_id: '00000000-0000-4000-8000-000000000010',
+    user_id: userId,
+    event_type: 'split',
+    market: 'TW',
+    symbol: '2330',
+    share_ratio: '2',
+    cash_amount: '0',
+    currency: 'TWD',
+    effective_at: '2026-09-10T02:00:00.000Z',
+    created_at: '2026-09-10T02:00:00.000Z',
+    transaction_group_id: '00000000-0000-4000-8000-000000000018',
+    version: 1,
+    status: 'active',
+    previous_version_id: null,
+    voided_at: null,
+    void_reason: null,
+  }],
   portfolioBaselineVersions: [{
     id: '00000000-0000-4000-8000-000000000013',
     portfolio_id: '00000000-0000-4000-8000-000000000010',
@@ -85,6 +104,7 @@ const parsed = parseImportBackup(backup, userId, now)
 assert.equal(parsed.preview.tradeCount, 1)
 assert.equal(parsed.preview.activeTradeCount, 1)
 assert.equal(parsed.preview.cashDividendCount, 1)
+assert.equal(parsed.preview.corporateEventCount, 1)
 assert.equal(parsed.preview.baselineVersionCount, 1)
 assert.equal(parsed.preview.ledgerSnapshotCount, 1)
 

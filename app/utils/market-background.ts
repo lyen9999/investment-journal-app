@@ -1,4 +1,4 @@
-export const marketIndicatorKeys = ['taiwan', 'sp500', 'vix', 'nasdaq100', 'breadth'] as const
+export const marketIndicatorKeys = ['taiwan', 'sp500', 'vix', 'nasdaq100', 'breadth', 'sp500Breadth'] as const
 
 export type MarketIndicatorKey = typeof marketIndicatorKeys[number]
 export type MarketIndicatorStatus = 'ok' | 'stale' | 'unavailable'

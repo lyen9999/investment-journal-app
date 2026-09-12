@@ -5,6 +5,7 @@ export interface ExportBundleInput {
   portfolio: ExportRow | null
   trades: ExportRow[]
   cashDividends: ExportRow[]
+  corporateEvents?: ExportRow[]
   portfolioBaselineVersions: ExportRow[]
   portfolioLedgerSnapshots: ExportRow[]
   goals: ExportRow[]
@@ -36,6 +37,7 @@ export function buildExportBundle(
       portfolio: input.portfolio ? { ...input.portfolio } : null,
       trades: copyRows(input.trades),
       cashDividends: copyRows(input.cashDividends),
+      corporateEvents: copyRows(input.corporateEvents ?? []),
       portfolioBaselineVersions: copyRows(input.portfolioBaselineVersions),
       portfolioLedgerSnapshots: copyRows(input.portfolioLedgerSnapshots),
       goals: copyRows(input.goals),
@@ -56,7 +58,7 @@ const csvHeaders = [
   '資料類型', '市場', '股票代號', '交易方向', '股數', '價格', '現金股利金額', '手續費', '交易稅', '幣別', '交易日期',
   '條件對象', '條件類型', '門檻', '條件狀態', '目標名稱', '目標金額', '目前金額',
   '目標日期', '筆記日期', '內容', 'AI整理', '快照日期', '總資產', '未實現損益',
-  '資料來源', '更新時間',
+  '資料來源', '更新時間', '企業事件類型', '股數比例', '企業事件現金金額', '企業事件生效日',
 ] as const
 
 interface ReadableRow {
@@ -79,6 +81,10 @@ interface ReadableRow {
   targetAmount?: unknown
   currentAmount?: unknown
   targetDate?: unknown
+  eventType?: unknown
+  shareRatio?: unknown
+  eventCashAmount?: unknown
+  effectiveAt?: unknown
   journalDate?: unknown
   content?: unknown
   aiSummary?: unknown
@@ -134,6 +140,18 @@ export function buildReadableCsv(bundle: ExportBundle): string {
       dividendAmount: numberValue(dividend.amount),
       currency: dividend.currency,
       tradeDate: dividend.occurred_at,
+    }))
+  }
+  for (const event of effectiveCorporateEvents(bundle.data.corporateEvents ?? [])) {
+    rows.push(readableCsvRow({
+      type: '企業事件',
+      market: marketLabel(event.market),
+      symbol: event.symbol,
+      eventType: corporateEventLabel(event.event_type),
+      shareRatio: numberValue(event.share_ratio),
+      eventCashAmount: numberValue(event.cash_amount),
+      currency: event.currency,
+      effectiveAt: event.effective_at,
     }))
   }
   for (const goal of bundle.data.goals) {
@@ -213,11 +231,17 @@ export function effectiveCashDividends(dividends: ExportRow[]): ExportRow[] {
     .sort((left, right) => String(left.occurred_at ?? '').localeCompare(String(right.occurred_at ?? '')))
 }
 
+export function effectiveCorporateEvents(events: ExportRow[]): ExportRow[] {
+  return events
+    .filter((event) => event.status !== 'superseded' && event.status !== 'voided')
+    .sort((left, right) => String(left.effective_at ?? '').localeCompare(String(right.effective_at ?? '')))
+}
+
 function readableCsvRow(row: ReadableRow): string {
   return [
     [row.type, true], [row.market], [row.symbol, true], [row.side], [row.quantity], [row.price], [row.dividendAmount], [row.fee], [row.tax], [row.currency], [row.tradeDate],
     [row.targetType, true], [row.conditionType, true], [row.threshold], [row.conditionState], [row.goalName, true], [row.targetAmount], [row.currentAmount],
-    [row.targetDate], [row.journalDate], [row.content, true], [row.aiSummary, true], [row.snapshotDate], [row.totalValue], [row.unrealizedPnl], [row.source, true], [row.updatedAt],
+    [row.targetDate], [row.journalDate], [row.content, true], [row.aiSummary, true], [row.snapshotDate], [row.totalValue], [row.unrealizedPnl], [row.source, true], [row.updatedAt], [row.eventType, true], [row.shareRatio], [row.eventCashAmount], [row.effectiveAt],
   ].map(([value, protectFormula]) => csvCell(value, protectFormula === true)).join(',')
 }
 
@@ -258,6 +282,18 @@ function marketLabel(value: unknown): unknown {
 
 function sideLabel(value: unknown): unknown {
   return value === 'buy' ? '買入' : value === 'sell' ? '賣出' : value
+}
+
+function corporateEventLabel(value: unknown): unknown {
+  return value === 'stock_dividend'
+    ? '股票股利'
+    : value === 'split'
+      ? '拆股'
+      : value === 'reverse_split'
+        ? '合併'
+        : value === 'ex_right_ex_dividend'
+          ? '除權息'
+          : value
 }
 
 function targetTypeLabel(value: unknown): unknown {

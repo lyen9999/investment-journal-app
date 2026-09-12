@@ -32,7 +32,9 @@ import { createRateLimiter } from '../server/utils/rate-limit.ts'
 import {
   isCompleteMarketSnapshot,
   calculateMarketBreadthFromRows,
+  calculateSp500BreadthFromYahooResults,
   mergeMarketSnapshot,
+  parseSp500ConstituentSymbols,
   parseMarketBreadthRow,
   toMarketBackgroundData,
   type MarketSnapshotRow,
@@ -63,6 +65,40 @@ assert.deepEqual(calculateMarketBreadthFromRows([
   value: 0,
   dataDate: '2026-09-04',
   source: 'twse_calculated',
+  breadth: { advancing: 1, declining: 1, unchanged: 1 },
+})
+assert.deepEqual(parseSp500ConstituentSymbols(`
+  || {{NyseSymbol|BRK.B}}
+  || {{NasdaqSymbol|AAPL}}
+  || {{BZX link|CBOE}}
+  || {{NyseSymbol|BRK.B}}
+`), ['BRK-B', 'AAPL', 'CBOE'])
+assert.deepEqual(calculateSp500BreadthFromYahooResults([
+  {
+    symbol: 'AAPL',
+    response: [{
+      timestamp: [Date.parse('2026-09-03T20:00:00.000Z') / 1_000, Date.parse('2026-09-04T20:00:00.000Z') / 1_000],
+      indicators: { quote: [{ close: [100, 101] }] },
+    }],
+  },
+  {
+    symbol: 'MSFT',
+    response: [{
+      timestamp: [Date.parse('2026-09-03T20:00:00.000Z') / 1_000, Date.parse('2026-09-04T20:00:00.000Z') / 1_000],
+      indicators: { quote: [{ close: [100, 99] }] },
+    }],
+  },
+  {
+    symbol: 'GOOG',
+    response: [{
+      timestamp: [Date.parse('2026-09-03T20:00:00.000Z') / 1_000, Date.parse('2026-09-04T20:00:00.000Z') / 1_000],
+      indicators: { quote: [{ close: [100, 100] }] },
+    }],
+  },
+], 3, new Date('2026-09-05T12:00:00.000Z')), {
+  value: 0,
+  dataDate: '2026-09-04',
+  source: 'sp500_constituents_yahoo',
   breadth: { advancing: 1, declining: 1, unchanged: 1 },
 })
 assert.deepEqual(
@@ -141,6 +177,13 @@ const marketSnapshot: MarketSnapshotRow = {
   breadth_data_date: '2026-09-01',
   breadth_source: 'twse',
   breadth_status: 'ok',
+  sp500_breadth_net: null,
+  sp500_breadth_advancing: null,
+  sp500_breadth_declining: null,
+  sp500_breadth_unchanged: null,
+  sp500_breadth_data_date: null,
+  sp500_breadth_source: null,
+  sp500_breadth_status: 'unavailable',
 }
 const upgradedMarketSnapshot = mergeMarketSnapshot(
   marketSnapshot,
@@ -148,6 +191,12 @@ const upgradedMarketSnapshot = mergeMarketSnapshot(
   {
     taiwan: { value: 23_450, dataDate: '2026-09-01', source: 'twse' },
     sp500: { value: 6_450, dataDate: '2026-09-02', source: 'fred' },
+    sp500Breadth: {
+      value: 0,
+      dataDate: '2026-09-02',
+      source: 'sp500_constituents_yahoo',
+      breadth: { advancing: 210, declining: 210, unchanged: 82 },
+    },
   },
   '2026-09-02T09:00:00.000Z',
 )
@@ -171,6 +220,8 @@ assert.equal(marketData.indicators.taiwan.source, '臺灣證交所 OpenAPI')
 assert.equal(marketData.indicators.taiwan.change, 150)
 assert.deepEqual(marketData.indicators.breadth.breadth, { advancing: 1020, declining: 640, unchanged: 35 })
 assert.equal(marketData.indicators.breadth.value, 380)
+assert.deepEqual(marketData.indicators.sp500Breadth.breadth, { advancing: 210, declining: 210, unchanged: 82 })
+assert.equal(marketData.indicators.sp500Breadth.source, 'S&P 500 成分股清單＋Yahoo Finance')
 const staleBreadthData = toMarketBackgroundData(
   { ...upgradedMarketSnapshot.row, breadth_data_date: '2026-06-05' },
   [],

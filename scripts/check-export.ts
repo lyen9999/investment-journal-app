@@ -23,6 +23,10 @@ const bundle = buildExportBundle({
     { id: 'active-dividend', market: 'TW', symbol: '2330', amount: '100', currency: 'TWD', occurred_at: '2026-09-09T01:00:00Z', status: 'active' },
     { id: 'void-dividend', market: 'TW', symbol: 'VOID', amount: '1', currency: 'TWD', occurred_at: '2026-09-09T01:00:00Z', status: 'voided' },
   ],
+  corporateEvents: [
+    { id: 'active-event', market: 'TW', symbol: '2330', event_type: 'split', share_ratio: '2', cash_amount: '0', currency: 'TWD', effective_at: '2026-09-08T01:00:00Z', status: 'active' },
+    { id: 'void-event', market: 'TW', symbol: 'VOID', event_type: 'split', share_ratio: '2', cash_amount: '0', currency: 'TWD', effective_at: '2026-09-08T01:00:00Z', status: 'voided' },
+  ],
   portfolioBaselineVersions: [{ id: 'baseline-1', version: 1 }],
   portfolioLedgerSnapshots: [{ id: 'ledger-1', ledger_version: 1 }],
   goals: [{ id: 'goal-1', name: '旅行', target_amount: 50000, current_amount: 12000, target_date: '2027-01-01' }],
@@ -48,6 +52,9 @@ assert.match(csv, /手續費/)
 assert.match(csv, /12\.5/)
 assert.match(csv, /現金股利/)
 assert.match(csv, /100/)
+assert.match(csv, /企業事件/)
+assert.match(csv, /拆股/)
+assert.match(csv, /企業事件生效日/)
 assert.doesNotMatch(csv, /OLD|VOID|ENDED/)
 assert.match(csv, /旅行/)
 assert.match(csv, /每日 AI 結論/)

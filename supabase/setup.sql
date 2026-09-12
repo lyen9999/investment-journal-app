@@ -317,6 +317,33 @@ create table if not exists public.cash_dividends (
   check ((market = 'TW' and currency = 'TWD') or (market = 'US' and currency = 'USD'))
 );
 
+create table if not exists public.corporate_events (
+  id uuid primary key default gen_random_uuid(),
+  portfolio_id uuid not null references public.portfolios(id) on delete cascade,
+  user_id uuid not null references auth.users(id) on delete cascade,
+  event_type text not null check (event_type in ('stock_dividend', 'split', 'reverse_split', 'ex_right_ex_dividend')),
+  market text not null check (market in ('TW', 'US')),
+  symbol text not null check (char_length(trim(symbol)) > 0),
+  share_ratio numeric(20, 10) not null default 0 check (share_ratio >= 0),
+  cash_amount numeric(20, 2) not null default 0 check (cash_amount >= 0),
+  currency text not null check (currency in ('TWD', 'USD')),
+  effective_at timestamptz not null default now(),
+  created_at timestamptz not null default now(),
+  transaction_group_id uuid not null default gen_random_uuid(),
+  version integer not null default 1 check (version > 0),
+  status text not null default 'active' check (status in ('active', 'superseded', 'voided')),
+  previous_version_id uuid references public.corporate_events(id) on delete set null,
+  voided_at timestamptz,
+  void_reason text,
+  check ((market = 'TW' and currency = 'TWD') or (market = 'US' and currency = 'USD')),
+  check (
+    (event_type = 'stock_dividend' and share_ratio > 0 and cash_amount = 0)
+    or (event_type = 'split' and share_ratio > 1 and cash_amount = 0)
+    or (event_type = 'reverse_split' and share_ratio > 0 and share_ratio < 1 and cash_amount = 0)
+    or (event_type = 'ex_right_ex_dividend' and (share_ratio > 0 or cash_amount > 0))
+  )
+);
+
 create index if not exists trades_portfolio_occurred_at_idx
   on public.trades (portfolio_id, occurred_at desc);
 
@@ -446,7 +473,8 @@ update public.portfolios as portfolio
 set ledger_version = greatest(
   portfolio.initial_version,
   coalesce((select max(trade.version) from public.trades as trade where trade.portfolio_id = portfolio.id), 0),
-  coalesce((select max(dividend.version) from public.cash_dividends as dividend where dividend.portfolio_id = portfolio.id), 0)
+  coalesce((select max(dividend.version) from public.cash_dividends as dividend where dividend.portfolio_id = portfolio.id), 0),
+  coalesce((select max(event.version) from public.corporate_events as event where event.portfolio_id = portfolio.id), 0)
 )
 where portfolio.ledger_version = 0;
 
@@ -475,6 +503,135 @@ create unique index if not exists cash_dividends_one_active_version_idx
 
 create index if not exists cash_dividends_portfolio_status_occurred_at_idx
   on public.cash_dividends (portfolio_id, status, occurred_at desc, created_at desc);
+
+alter table public.corporate_events
+  add column if not exists event_type text,
+  add column if not exists share_ratio numeric(20, 10) not null default 0,
+  add column if not exists cash_amount numeric(20, 2) not null default 0,
+  add column if not exists effective_at timestamptz not null default now(),
+  add column if not exists transaction_group_id uuid,
+  add column if not exists version integer not null default 1,
+  add column if not exists status text not null default 'active',
+  add column if not exists previous_version_id uuid,
+  add column if not exists voided_at timestamptz,
+  add column if not exists void_reason text;
+
+update public.corporate_events
+set share_ratio = 0
+where share_ratio is null;
+
+update public.corporate_events
+set cash_amount = 0
+where cash_amount is null;
+
+update public.corporate_events
+set transaction_group_id = id
+where transaction_group_id is null;
+
+alter table public.corporate_events
+  alter column event_type set not null,
+  alter column share_ratio set default 0,
+  alter column share_ratio set not null,
+  alter column cash_amount set default 0,
+  alter column cash_amount set not null,
+  alter column effective_at set default now(),
+  alter column effective_at set not null,
+  alter column transaction_group_id set default gen_random_uuid(),
+  alter column transaction_group_id set not null,
+  alter column version set default 1,
+  alter column version set not null,
+  alter column status set default 'active',
+  alter column status set not null;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'corporate_events_event_type_valid_check'
+      and conrelid = 'public.corporate_events'::regclass
+  ) then
+    alter table public.corporate_events
+      add constraint corporate_events_event_type_valid_check
+      check (event_type in ('stock_dividend', 'split', 'reverse_split', 'ex_right_ex_dividend'));
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'corporate_events_share_ratio_non_negative_check'
+      and conrelid = 'public.corporate_events'::regclass
+  ) then
+    alter table public.corporate_events
+      add constraint corporate_events_share_ratio_non_negative_check check (share_ratio >= 0);
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'corporate_events_cash_amount_non_negative_check'
+      and conrelid = 'public.corporate_events'::regclass
+  ) then
+    alter table public.corporate_events
+      add constraint corporate_events_cash_amount_non_negative_check check (cash_amount >= 0);
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'corporate_events_values_valid_check'
+      and conrelid = 'public.corporate_events'::regclass
+  ) then
+    alter table public.corporate_events
+      add constraint corporate_events_values_valid_check
+      check (
+        (event_type = 'stock_dividend' and share_ratio > 0 and cash_amount = 0)
+        or (event_type = 'split' and share_ratio > 1 and cash_amount = 0)
+        or (event_type = 'reverse_split' and share_ratio > 0 and share_ratio < 1 and cash_amount = 0)
+        or (event_type = 'ex_right_ex_dividend' and (share_ratio > 0 or cash_amount > 0))
+      );
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'corporate_events_status_valid_check'
+      and conrelid = 'public.corporate_events'::regclass
+  ) then
+    alter table public.corporate_events
+      add constraint corporate_events_status_valid_check check (status in ('active', 'superseded', 'voided'));
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'corporate_events_version_positive_check'
+      and conrelid = 'public.corporate_events'::regclass
+  ) then
+    alter table public.corporate_events
+      add constraint corporate_events_version_positive_check check (version > 0);
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'corporate_events_market_currency_check'
+      and conrelid = 'public.corporate_events'::regclass
+  ) then
+    alter table public.corporate_events
+      add constraint corporate_events_market_currency_check
+      check ((market = 'TW' and currency = 'TWD') or (market = 'US' and currency = 'USD'));
+  end if;
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'corporate_events_previous_version_id_fkey'
+      and conrelid = 'public.corporate_events'::regclass
+  ) then
+    alter table public.corporate_events
+      add constraint corporate_events_previous_version_id_fkey
+      foreign key (previous_version_id) references public.corporate_events(id) on delete set null;
+  end if;
+end $$;
+
+create index if not exists corporate_events_portfolio_effective_at_id_idx
+  on public.corporate_events (portfolio_id, effective_at desc, id desc);
+
+create unique index if not exists corporate_events_group_version_idx
+  on public.corporate_events (transaction_group_id, version);
+
+create unique index if not exists corporate_events_one_active_version_idx
+  on public.corporate_events (transaction_group_id)
+  where status = 'active';
+
+create index if not exists corporate_events_portfolio_status_effective_at_idx
+  on public.corporate_events (portfolio_id, status, effective_at desc, created_at desc);
 
 create table if not exists public.portfolio_baseline_versions (
   id uuid primary key default gen_random_uuid(),
@@ -525,9 +682,10 @@ create table if not exists public.portfolio_ledger_snapshots (
   user_id uuid not null references auth.users(id) on delete cascade,
   ledger_version bigint not null check (ledger_version > 0),
   baseline_version bigint not null check (baseline_version > 0),
-  event_type text not null check (event_type in ('baseline_set', 'baseline_corrected', 'trade_created', 'trade_edited', 'trade_voided', 'trade_restored', 'cash_dividend_created', 'cash_dividend_edited', 'cash_dividend_voided', 'cash_dividend_restored')),
+  event_type text not null check (event_type in ('baseline_set', 'baseline_corrected', 'trade_created', 'trade_edited', 'trade_voided', 'trade_restored', 'cash_dividend_created', 'cash_dividend_edited', 'cash_dividend_voided', 'cash_dividend_restored', 'corporate_event_created', 'corporate_event_edited', 'corporate_event_voided', 'corporate_event_restored')),
   trade_id uuid references public.trades(id) on delete set null,
   cash_dividend_id uuid references public.cash_dividends(id) on delete set null,
+  corporate_event_id uuid references public.corporate_events(id) on delete set null,
   state jsonb not null,
   created_at timestamptz not null default now(),
   unique (portfolio_id, ledger_version)
@@ -535,6 +693,9 @@ create table if not exists public.portfolio_ledger_snapshots (
 
 alter table public.portfolio_ledger_snapshots
   add column if not exists cash_dividend_id uuid;
+
+alter table public.portfolio_ledger_snapshots
+  add column if not exists corporate_event_id uuid;
 
 do $$
 begin
@@ -550,12 +711,26 @@ begin
   end if;
 end $$;
 
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_constraint
+    where conname = 'portfolio_ledger_snapshots_corporate_event_id_fkey'
+      and conrelid = 'public.portfolio_ledger_snapshots'::regclass
+  ) then
+    alter table public.portfolio_ledger_snapshots
+      add constraint portfolio_ledger_snapshots_corporate_event_id_fkey
+      foreign key (corporate_event_id) references public.corporate_events(id) on delete set null;
+  end if;
+end $$;
+
 alter table public.portfolio_ledger_snapshots
   drop constraint if exists portfolio_ledger_snapshots_event_type_check;
 
 alter table public.portfolio_ledger_snapshots
   add constraint portfolio_ledger_snapshots_event_type_check
-  check (event_type in ('baseline_set', 'baseline_corrected', 'trade_created', 'trade_edited', 'trade_voided', 'trade_restored', 'cash_dividend_created', 'cash_dividend_edited', 'cash_dividend_voided', 'cash_dividend_restored'));
+  check (event_type in ('baseline_set', 'baseline_corrected', 'trade_created', 'trade_edited', 'trade_voided', 'trade_restored', 'cash_dividend_created', 'cash_dividend_edited', 'cash_dividend_voided', 'cash_dividend_restored', 'corporate_event_created', 'corporate_event_edited', 'corporate_event_voided', 'corporate_event_restored'));
 
 create index if not exists portfolio_ledger_snapshots_portfolio_created_idx
   on public.portfolio_ledger_snapshots (portfolio_id, created_at desc);
@@ -566,9 +741,13 @@ create index if not exists portfolio_ledger_snapshots_trade_idx
 create index if not exists portfolio_ledger_snapshots_cash_dividend_idx
   on public.portfolio_ledger_snapshots (cash_dividend_id);
 
+create index if not exists portfolio_ledger_snapshots_corporate_event_idx
+  on public.portfolio_ledger_snapshots (corporate_event_id);
+
 alter table public.portfolios enable row level security;
 alter table public.trades enable row level security;
 alter table public.cash_dividends enable row level security;
+alter table public.corporate_events enable row level security;
 alter table public.portfolio_baseline_versions enable row level security;
 alter table public.portfolio_ledger_snapshots enable row level security;
 
@@ -582,6 +761,9 @@ grant select on public.trades to authenticated;
 
 revoke all on table public.cash_dividends from anon, authenticated;
 grant select on public.cash_dividends to authenticated;
+
+revoke all on table public.corporate_events from anon, authenticated;
+grant select on public.corporate_events to authenticated;
 
 revoke all on table public.portfolio_baseline_versions from anon, authenticated;
 grant select on public.portfolio_baseline_versions to authenticated;
@@ -627,6 +809,18 @@ create policy "Users can read their own cash dividends"
     and exists (
       select 1 from public.portfolios
       where portfolios.id = cash_dividends.portfolio_id
+        and portfolios.user_id = (select auth.uid())
+    )
+  );
+
+drop policy if exists "Users can read their own corporate events" on public.corporate_events;
+create policy "Users can read their own corporate events"
+  on public.corporate_events for select to authenticated
+  using (
+    (select auth.uid()) = user_id
+    and exists (
+      select 1 from public.portfolios
+      where portfolios.id = corporate_events.portfolio_id
         and portfolios.user_id = (select auth.uid())
     )
   );
@@ -726,6 +920,117 @@ begin
     to_jsonb(cash_value + p_amount),
     false
   );
+end;
+$$;
+
+create or replace function private.apply_corporate_event_to_state(
+  p_state jsonb,
+  p_event_type text,
+  p_market text,
+  p_symbol text,
+  p_share_ratio numeric,
+  p_cash_amount numeric,
+  p_currency text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  next_state jsonb;
+  holdings jsonb;
+  holding jsonb;
+  symbol_key text := upper(trim(coalesce(p_symbol, '')));
+  holding_index integer := null;
+  index_value integer;
+  share_multiplier numeric;
+  old_quantity numeric;
+  old_average_cost numeric;
+begin
+  perform private.validate_portfolio_state(p_state);
+
+  if coalesce(p_event_type, '') not in ('stock_dividend', 'split', 'reverse_split', 'ex_right_ex_dividend') then
+    raise exception '企業事件類型無效';
+  end if;
+  if coalesce(p_market, '') not in ('TW', 'US') then
+    raise exception '市場無效';
+  end if;
+  if coalesce(p_currency, '') not in ('TWD', 'USD')
+    or (p_market = 'TW' and p_currency <> 'TWD')
+    or (p_market = 'US' and p_currency <> 'USD') then
+    raise exception '市場與企業事件幣別不一致';
+  end if;
+  if symbol_key = '' then
+    raise exception '股票代號不可為空白';
+  end if;
+  if p_share_ratio is null or p_share_ratio < 0 or p_share_ratio = 'NaN'::numeric then
+    raise exception '企業事件股數比例不可小於 0';
+  end if;
+  if p_cash_amount is null or p_cash_amount < 0 or p_cash_amount = 'NaN'::numeric then
+    raise exception '企業事件現金金額不可小於 0';
+  end if;
+  if p_event_type = 'stock_dividend' and p_share_ratio <= 0 then
+    raise exception '股票股利比例必須大於 0';
+  end if;
+  if p_event_type = 'split' and p_share_ratio <= 1 then
+    raise exception '拆股比例必須大於 1';
+  end if;
+  if p_event_type = 'reverse_split' and (p_share_ratio <= 0 or p_share_ratio >= 1) then
+    raise exception '合併比例必須介於 0 和 1 之間';
+  end if;
+  if p_event_type <> 'ex_right_ex_dividend' and p_cash_amount <> 0 then
+    raise exception '只有除權息可以記錄現金金額';
+  end if;
+  if p_event_type = 'ex_right_ex_dividend' and p_share_ratio = 0 and p_cash_amount = 0 then
+    raise exception '除權息至少要有股數比例或現金金額';
+  end if;
+
+  holdings := p_state->'holdings';
+  if jsonb_array_length(holdings) > 0 then
+    for index_value in 0 .. jsonb_array_length(holdings) - 1 loop
+      holding := holdings->index_value;
+      if holding->>'market' = p_market and upper(trim(holding->>'symbol')) = symbol_key then
+        holding_index := index_value;
+        exit;
+      end if;
+    end loop;
+  end if;
+
+  if holding_index is null then
+    return p_state;
+  end if;
+
+  holding := holdings->holding_index;
+  if holding->>'currency' <> p_currency then
+    raise exception '企業事件幣別與目前持股不一致';
+  end if;
+
+  share_multiplier := case
+    when p_event_type in ('split', 'reverse_split') then p_share_ratio
+    else 1 + p_share_ratio
+  end;
+  old_quantity := (holding->>'quantity')::numeric;
+  old_average_cost := (holding->>'averageCost')::numeric;
+  next_state := jsonb_set(
+    p_state,
+    array['holdings', holding_index::text],
+    holding || jsonb_build_object(
+      'quantity', old_quantity * share_multiplier,
+      'averageCost', old_average_cost / share_multiplier
+    ),
+    false
+  );
+
+  if p_cash_amount > 0 then
+    next_state := jsonb_set(
+      next_state,
+      array['cash', p_currency],
+      to_jsonb((next_state->'cash'->>p_currency)::numeric + p_cash_amount),
+      false
+    );
+  end if;
+  return next_state;
 end;
 $$;
 
@@ -915,7 +1220,10 @@ begin
         trade_row.fee,
         trade_row.tax,
         trade_row.currency,
-        null::numeric as dividend_amount
+        null::numeric as dividend_amount,
+        null::text as corporate_event_type,
+        null::numeric as share_ratio,
+        null::numeric as cash_amount
       from public.trades as trade_row
       where trade_row.portfolio_id = p_portfolio_id
         and trade_row.status = 'active'
@@ -934,11 +1242,36 @@ begin
         null::numeric as fee,
         null::numeric as tax,
         dividend_row.currency,
-        dividend_row.amount as dividend_amount
+        dividend_row.amount as dividend_amount,
+        null::text as corporate_event_type,
+        null::numeric as share_ratio,
+        null::numeric as cash_amount
       from public.cash_dividends as dividend_row
       where dividend_row.portfolio_id = p_portfolio_id
         and dividend_row.status = 'active'
         and (p_initial_date is null or (dividend_row.occurred_at at time zone 'Asia/Taipei')::date >= p_initial_date)
+      union all
+      select
+        'corporate_event'::text as event_kind,
+        event_row.effective_at,
+        event_row.created_at,
+        event_row.id,
+        null::text as side,
+        event_row.market,
+        event_row.symbol,
+        null::numeric as quantity,
+        null::numeric as price,
+        null::numeric as fee,
+        null::numeric as tax,
+        event_row.currency,
+        null::numeric as dividend_amount,
+        event_row.event_type as corporate_event_type,
+        event_row.share_ratio,
+        event_row.cash_amount
+      from public.corporate_events as event_row
+      where event_row.portfolio_id = p_portfolio_id
+        and event_row.status = 'active'
+        and (p_initial_date is null or (event_row.effective_at at time zone 'Asia/Taipei')::date >= p_initial_date)
     ) as events
     order by occurred_at asc, created_at asc, id asc
   loop
@@ -954,12 +1287,22 @@ begin
         event_row.tax,
         event_row.currency
       );
-    else
+    elsif event_row.event_kind = 'cash_dividend' then
       rebuilt_state := private.apply_cash_dividend_to_state(
         rebuilt_state,
         event_row.market,
         event_row.symbol,
         event_row.dividend_amount,
+        event_row.currency
+      );
+    else
+      rebuilt_state := private.apply_corporate_event_to_state(
+        rebuilt_state,
+        event_row.corporate_event_type,
+        event_row.market,
+        event_row.symbol,
+        event_row.share_ratio,
+        event_row.cash_amount,
         event_row.currency
       );
     end if;
@@ -972,6 +1315,7 @@ $$;
 revoke all on function private.validate_portfolio_state(jsonb) from public, anon, authenticated;
 revoke all on function private.apply_trade_to_state(jsonb, text, text, text, numeric, numeric, numeric, numeric, text) from public, anon, authenticated;
 revoke all on function private.apply_cash_dividend_to_state(jsonb, text, text, numeric, text) from public, anon, authenticated;
+revoke all on function private.apply_corporate_event_to_state(jsonb, text, text, text, numeric, numeric, text) from public, anon, authenticated;
 revoke all on function private.rebuild_portfolio_state(uuid, jsonb, date) from public, anon, authenticated;
 
 drop function if exists public.save_trade(uuid, text, text, text, numeric, numeric, text, timestamptz, jsonb);
@@ -985,6 +1329,10 @@ drop function if exists public.create_cash_dividend_version(uuid, text, text, nu
 drop function if exists public.edit_cash_dividend_version(uuid, uuid, text, text, numeric, text, timestamptz, bigint);
 drop function if exists public.void_cash_dividend_version(uuid, uuid, bigint);
 drop function if exists public.restore_cash_dividend_version(uuid, uuid, bigint);
+drop function if exists public.create_corporate_event_version(uuid, text, text, text, numeric, numeric, text, timestamptz, bigint);
+drop function if exists public.edit_corporate_event_version(uuid, uuid, text, text, text, numeric, numeric, text, timestamptz, bigint);
+drop function if exists public.void_corporate_event_version(uuid, uuid, bigint);
+drop function if exists public.restore_corporate_event_version(uuid, uuid, bigint);
 
 create or replace function public.set_portfolio_baseline(
   p_portfolio_id uuid,
@@ -1939,6 +2287,449 @@ begin
 end;
 $$;
 
+create or replace function public.create_corporate_event_version(
+  p_portfolio_id uuid,
+  p_event_type text,
+  p_market text,
+  p_symbol text,
+  p_share_ratio numeric,
+  p_cash_amount numeric,
+  p_currency text,
+  p_effective_at timestamptz,
+  p_expected_ledger_version bigint
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  current_portfolio public.portfolios;
+  saved_event public.corporate_events;
+  next_state jsonb;
+  next_ledger_version bigint;
+begin
+  if (select auth.uid()) is null then
+    raise exception 'Authentication required';
+  end if;
+  if not public.is_active_account() then
+    raise exception 'Account is disabled';
+  end if;
+  if p_expected_ledger_version is null then
+    raise exception '缺少資料版本';
+  end if;
+
+  select * into current_portfolio
+  from public.portfolios
+  where id = p_portfolio_id
+    and user_id = (select auth.uid())
+  for update;
+
+  if not found or current_portfolio.initial_state is null then
+    raise exception 'Portfolio not found or starting assets are not set';
+  end if;
+  if current_portfolio.ledger_version <> p_expected_ledger_version then
+    raise exception '資料已在其他裝置更新，請重新載入後再試' using errcode = '40001';
+  end if;
+  if p_effective_at is null or p_effective_at > now() then
+    raise exception '企業事件生效日不能晚於現在';
+  end if;
+  if current_portfolio.initial_date is not null
+    and (p_effective_at at time zone 'Asia/Taipei')::date < current_portfolio.initial_date then
+    raise exception '企業事件生效日早於投資組合起算時間，請改用觀察筆記。';
+  end if;
+
+  perform private.apply_corporate_event_to_state(
+    current_portfolio.initial_state,
+    p_event_type,
+    p_market,
+    p_symbol,
+    p_share_ratio,
+    p_cash_amount,
+    p_currency
+  );
+
+  insert into public.corporate_events (
+    portfolio_id, user_id, event_type, market, symbol, share_ratio, cash_amount,
+    currency, effective_at
+  )
+  values (
+    p_portfolio_id,
+    (select auth.uid()),
+    p_event_type,
+    p_market,
+    upper(trim(p_symbol)),
+    p_share_ratio,
+    p_cash_amount,
+    p_currency,
+    p_effective_at
+  )
+  returning * into saved_event;
+
+  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state, current_portfolio.initial_date);
+  next_ledger_version := current_portfolio.ledger_version + 1;
+
+  update public.portfolios
+  set state = next_state,
+      ledger_version = next_ledger_version,
+      updated_at = now()
+  where id = p_portfolio_id;
+
+  insert into public.portfolio_ledger_snapshots (
+    portfolio_id, user_id, ledger_version, baseline_version, event_type, corporate_event_id, state
+  )
+  values (
+    p_portfolio_id,
+    (select auth.uid()),
+    next_ledger_version,
+    current_portfolio.initial_version,
+    'corporate_event_created',
+    saved_event.id,
+    next_state
+  );
+
+  return jsonb_build_object(
+    'corporate_event', to_jsonb(saved_event),
+    'state', next_state,
+    'ledger_version', next_ledger_version,
+    'initial_version', current_portfolio.initial_version
+  );
+end;
+$$;
+
+create or replace function public.edit_corporate_event_version(
+  p_portfolio_id uuid,
+  p_corporate_event_id uuid,
+  p_event_type text,
+  p_market text,
+  p_symbol text,
+  p_share_ratio numeric,
+  p_cash_amount numeric,
+  p_currency text,
+  p_effective_at timestamptz,
+  p_expected_ledger_version bigint
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  current_portfolio public.portfolios;
+  previous_event public.corporate_events;
+  saved_event public.corporate_events;
+  next_state jsonb;
+  next_ledger_version bigint;
+begin
+  if (select auth.uid()) is null then
+    raise exception 'Authentication required';
+  end if;
+  if not public.is_active_account() then
+    raise exception 'Account is disabled';
+  end if;
+  if p_expected_ledger_version is null then
+    raise exception '缺少資料版本';
+  end if;
+
+  select * into current_portfolio
+  from public.portfolios
+  where id = p_portfolio_id
+    and user_id = (select auth.uid())
+  for update;
+
+  if not found or current_portfolio.initial_state is null then
+    raise exception 'Portfolio not found or starting assets are not set';
+  end if;
+  if current_portfolio.ledger_version <> p_expected_ledger_version then
+    raise exception '資料已在其他裝置更新，請重新載入後再試' using errcode = '40001';
+  end if;
+  if p_effective_at is null or p_effective_at > now() then
+    raise exception '企業事件生效日不能晚於現在';
+  end if;
+  if current_portfolio.initial_date is not null
+    and (p_effective_at at time zone 'Asia/Taipei')::date < current_portfolio.initial_date then
+    raise exception '企業事件生效日早於投資組合起算時間，請改用觀察筆記。';
+  end if;
+
+  select * into previous_event
+  from public.corporate_events
+  where id = p_corporate_event_id
+    and portfolio_id = p_portfolio_id
+    and user_id = (select auth.uid())
+  for update;
+
+  if not found then
+    raise exception 'Corporate event not found';
+  end if;
+  if previous_event.status <> 'active' then
+    raise exception '只有有效的企業事件可以編輯';
+  end if;
+
+  perform private.apply_corporate_event_to_state(
+    current_portfolio.initial_state,
+    p_event_type,
+    p_market,
+    p_symbol,
+    p_share_ratio,
+    p_cash_amount,
+    p_currency
+  );
+
+  update public.corporate_events
+  set status = 'superseded'
+  where id = previous_event.id;
+
+  insert into public.corporate_events (
+    portfolio_id, user_id, event_type, market, symbol, share_ratio, cash_amount,
+    currency, effective_at, transaction_group_id, version, status, previous_version_id
+  )
+  values (
+    p_portfolio_id,
+    (select auth.uid()),
+    p_event_type,
+    p_market,
+    upper(trim(p_symbol)),
+    p_share_ratio,
+    p_cash_amount,
+    p_currency,
+    p_effective_at,
+    previous_event.transaction_group_id,
+    previous_event.version + 1,
+    'active',
+    previous_event.id
+  )
+  returning * into saved_event;
+
+  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state, current_portfolio.initial_date);
+  next_ledger_version := current_portfolio.ledger_version + 1;
+
+  update public.portfolios
+  set state = next_state,
+      ledger_version = next_ledger_version,
+      updated_at = now()
+  where id = p_portfolio_id;
+
+  insert into public.portfolio_ledger_snapshots (
+    portfolio_id, user_id, ledger_version, baseline_version, event_type, corporate_event_id, state
+  )
+  values (
+    p_portfolio_id,
+    (select auth.uid()),
+    next_ledger_version,
+    current_portfolio.initial_version,
+    'corporate_event_edited',
+    saved_event.id,
+    next_state
+  );
+
+  return jsonb_build_object(
+    'corporate_event', to_jsonb(saved_event),
+    'previous_corporate_event_id', previous_event.id,
+    'state', next_state,
+    'ledger_version', next_ledger_version,
+    'initial_version', current_portfolio.initial_version
+  );
+end;
+$$;
+
+create or replace function public.void_corporate_event_version(
+  p_portfolio_id uuid,
+  p_corporate_event_id uuid,
+  p_expected_ledger_version bigint
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  current_portfolio public.portfolios;
+  saved_event public.corporate_events;
+  next_state jsonb;
+  next_ledger_version bigint;
+begin
+  if (select auth.uid()) is null then
+    raise exception 'Authentication required';
+  end if;
+  if not public.is_active_account() then
+    raise exception 'Account is disabled';
+  end if;
+  if p_expected_ledger_version is null then
+    raise exception '缺少資料版本';
+  end if;
+
+  select * into current_portfolio
+  from public.portfolios
+  where id = p_portfolio_id
+    and user_id = (select auth.uid())
+  for update;
+
+  if not found or current_portfolio.initial_state is null then
+    raise exception 'Portfolio not found or starting assets are not set';
+  end if;
+  if current_portfolio.ledger_version <> p_expected_ledger_version then
+    raise exception '資料已在其他裝置更新，請重新載入後再試' using errcode = '40001';
+  end if;
+
+  update public.corporate_events
+  set status = 'voided',
+      voided_at = now()
+  where id = p_corporate_event_id
+    and portfolio_id = p_portfolio_id
+    and user_id = (select auth.uid())
+    and status = 'active'
+  returning * into saved_event;
+
+  if not found then
+    raise exception '找不到有效企業事件';
+  end if;
+
+  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state, current_portfolio.initial_date);
+  next_ledger_version := current_portfolio.ledger_version + 1;
+
+  update public.portfolios
+  set state = next_state,
+      ledger_version = next_ledger_version,
+      updated_at = now()
+  where id = p_portfolio_id;
+
+  insert into public.portfolio_ledger_snapshots (
+    portfolio_id, user_id, ledger_version, baseline_version, event_type, corporate_event_id, state
+  )
+  values (
+    p_portfolio_id,
+    (select auth.uid()),
+    next_ledger_version,
+    current_portfolio.initial_version,
+    'corporate_event_voided',
+    saved_event.id,
+    next_state
+  );
+
+  return jsonb_build_object(
+    'corporate_event', to_jsonb(saved_event),
+    'state', next_state,
+    'ledger_version', next_ledger_version,
+    'initial_version', current_portfolio.initial_version
+  );
+end;
+$$;
+
+create or replace function public.restore_corporate_event_version(
+  p_portfolio_id uuid,
+  p_corporate_event_id uuid,
+  p_expected_ledger_version bigint
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  current_portfolio public.portfolios;
+  previous_event public.corporate_events;
+  saved_event public.corporate_events;
+  next_state jsonb;
+  next_ledger_version bigint;
+begin
+  if (select auth.uid()) is null then
+    raise exception 'Authentication required';
+  end if;
+  if not public.is_active_account() then
+    raise exception 'Account is disabled';
+  end if;
+  if p_expected_ledger_version is null then
+    raise exception '缺少資料版本';
+  end if;
+
+  select * into current_portfolio
+  from public.portfolios
+  where id = p_portfolio_id
+    and user_id = (select auth.uid())
+  for update;
+
+  if not found or current_portfolio.initial_state is null then
+    raise exception 'Portfolio not found or starting assets are not set';
+  end if;
+  if current_portfolio.ledger_version <> p_expected_ledger_version then
+    raise exception '資料已在其他裝置更新，請重新載入後再試' using errcode = '40001';
+  end if;
+
+  select * into previous_event
+  from public.corporate_events
+  where id = p_corporate_event_id
+    and portfolio_id = p_portfolio_id
+    and user_id = (select auth.uid())
+  for update;
+
+  if not found or previous_event.status <> 'voided' then
+    raise exception '只有已作廢企業事件可以恢復';
+  end if;
+  if previous_event.effective_at > now() then
+    raise exception '企業事件生效日不能晚於現在';
+  end if;
+  if current_portfolio.initial_date is not null
+    and (previous_event.effective_at at time zone 'Asia/Taipei')::date < current_portfolio.initial_date then
+    raise exception '企業事件生效日早於投資組合起算時間，請改用觀察筆記。';
+  end if;
+
+  update public.corporate_events
+  set status = 'superseded'
+  where id = previous_event.id;
+
+  insert into public.corporate_events (
+    portfolio_id, user_id, event_type, market, symbol, share_ratio, cash_amount,
+    currency, effective_at, transaction_group_id, version, status, previous_version_id
+  )
+  values (
+    p_portfolio_id,
+    (select auth.uid()),
+    previous_event.event_type,
+    previous_event.market,
+    previous_event.symbol,
+    previous_event.share_ratio,
+    previous_event.cash_amount,
+    previous_event.currency,
+    previous_event.effective_at,
+    previous_event.transaction_group_id,
+    previous_event.version + 1,
+    'active',
+    previous_event.id
+  )
+  returning * into saved_event;
+
+  next_state := private.rebuild_portfolio_state(p_portfolio_id, current_portfolio.initial_state, current_portfolio.initial_date);
+  next_ledger_version := current_portfolio.ledger_version + 1;
+
+  update public.portfolios
+  set state = next_state,
+      ledger_version = next_ledger_version,
+      updated_at = now()
+  where id = p_portfolio_id;
+
+  insert into public.portfolio_ledger_snapshots (
+    portfolio_id, user_id, ledger_version, baseline_version, event_type, corporate_event_id, state
+  )
+  values (
+    p_portfolio_id,
+    (select auth.uid()),
+    next_ledger_version,
+    current_portfolio.initial_version,
+    'corporate_event_restored',
+    saved_event.id,
+    next_state
+  );
+
+  return jsonb_build_object(
+    'corporate_event', to_jsonb(saved_event),
+    'previous_corporate_event_id', previous_event.id,
+    'state', next_state,
+    'ledger_version', next_ledger_version,
+    'initial_version', current_portfolio.initial_version
+  );
+end;
+$$;
+
 revoke all on function public.set_portfolio_baseline(uuid, jsonb, date, bigint) from public, anon, authenticated;
 revoke all on function public.create_trade_version(uuid, text, text, text, numeric, numeric, numeric, numeric, text, timestamptz, bigint) from public, anon, authenticated;
 revoke all on function public.edit_trade_version(uuid, uuid, text, text, text, numeric, numeric, numeric, numeric, text, timestamptz, bigint) from public, anon, authenticated;
@@ -1948,6 +2739,10 @@ revoke all on function public.create_cash_dividend_version(uuid, text, text, num
 revoke all on function public.edit_cash_dividend_version(uuid, uuid, text, text, numeric, text, timestamptz, bigint) from public, anon, authenticated;
 revoke all on function public.void_cash_dividend_version(uuid, uuid, bigint) from public, anon, authenticated;
 revoke all on function public.restore_cash_dividend_version(uuid, uuid, bigint) from public, anon, authenticated;
+revoke all on function public.create_corporate_event_version(uuid, text, text, text, numeric, numeric, text, timestamptz, bigint) from public, anon, authenticated;
+revoke all on function public.edit_corporate_event_version(uuid, uuid, text, text, text, numeric, numeric, text, timestamptz, bigint) from public, anon, authenticated;
+revoke all on function public.void_corporate_event_version(uuid, uuid, bigint) from public, anon, authenticated;
+revoke all on function public.restore_corporate_event_version(uuid, uuid, bigint) from public, anon, authenticated;
 grant execute on function public.set_portfolio_baseline(uuid, jsonb, date, bigint) to authenticated;
 grant execute on function public.create_trade_version(uuid, text, text, text, numeric, numeric, numeric, numeric, text, timestamptz, bigint) to authenticated;
 grant execute on function public.edit_trade_version(uuid, uuid, text, text, text, numeric, numeric, numeric, numeric, text, timestamptz, bigint) to authenticated;
@@ -1957,6 +2752,10 @@ grant execute on function public.create_cash_dividend_version(uuid, text, text, 
 grant execute on function public.edit_cash_dividend_version(uuid, uuid, text, text, numeric, text, timestamptz, bigint) to authenticated;
 grant execute on function public.void_cash_dividend_version(uuid, uuid, bigint) to authenticated;
 grant execute on function public.restore_cash_dividend_version(uuid, uuid, bigint) to authenticated;
+grant execute on function public.create_corporate_event_version(uuid, text, text, text, numeric, numeric, text, timestamptz, bigint) to authenticated;
+grant execute on function public.edit_corporate_event_version(uuid, uuid, text, text, text, numeric, numeric, text, timestamptz, bigint) to authenticated;
+grant execute on function public.void_corporate_event_version(uuid, uuid, bigint) to authenticated;
+grant execute on function public.restore_corporate_event_version(uuid, uuid, bigint) to authenticated;
 
 create table if not exists public.goals (
   id uuid primary key default gen_random_uuid(),
@@ -2167,6 +2966,13 @@ create table if not exists public.market_daily_snapshots (
   breadth_data_date date,
   breadth_source text,
   breadth_status text not null default 'unavailable',
+  sp500_breadth_net numeric(20, 4),
+  sp500_breadth_advancing integer,
+  sp500_breadth_declining integer,
+  sp500_breadth_unchanged integer,
+  sp500_breadth_data_date date,
+  sp500_breadth_source text,
+  sp500_breadth_status text not null default 'unavailable',
   constraint market_daily_snapshots_nasdaq100_value_check
     check (nasdaq100_value is null or nasdaq100_value > 0),
   constraint market_daily_snapshots_nasdaq100_status_check
@@ -2193,6 +2999,28 @@ create table if not exists public.market_daily_snapshots (
         and breadth_data_date is not null
         and breadth_source is not null
         and char_length(trim(breadth_source)) > 0
+      )
+    ),
+  constraint market_daily_snapshots_sp500_breadth_counts_check
+    check (
+      (sp500_breadth_advancing is null or sp500_breadth_advancing >= 0)
+      and (sp500_breadth_declining is null or sp500_breadth_declining >= 0)
+      and (sp500_breadth_unchanged is null or sp500_breadth_unchanged >= 0)
+    ),
+  constraint market_daily_snapshots_sp500_breadth_status_check
+    check (sp500_breadth_status in ('ok', 'unavailable')),
+  constraint market_daily_snapshots_sp500_breadth_complete_check
+    check (
+      sp500_breadth_status = 'unavailable'
+      or (
+        sp500_breadth_net is not null
+        and sp500_breadth_advancing is not null
+        and sp500_breadth_declining is not null
+        and sp500_breadth_unchanged is not null
+        and sp500_breadth_net = sp500_breadth_advancing - sp500_breadth_declining
+        and sp500_breadth_data_date is not null
+        and sp500_breadth_source is not null
+        and char_length(trim(sp500_breadth_source)) > 0
       )
     )
 );
@@ -2229,6 +3057,27 @@ alter table public.market_daily_snapshots
 
 alter table public.market_daily_snapshots
   add column if not exists breadth_status text not null default 'unavailable';
+
+alter table public.market_daily_snapshots
+  add column if not exists sp500_breadth_net numeric(20, 4);
+
+alter table public.market_daily_snapshots
+  add column if not exists sp500_breadth_advancing integer;
+
+alter table public.market_daily_snapshots
+  add column if not exists sp500_breadth_declining integer;
+
+alter table public.market_daily_snapshots
+  add column if not exists sp500_breadth_unchanged integer;
+
+alter table public.market_daily_snapshots
+  add column if not exists sp500_breadth_data_date date;
+
+alter table public.market_daily_snapshots
+  add column if not exists sp500_breadth_source text;
+
+alter table public.market_daily_snapshots
+  add column if not exists sp500_breadth_status text not null default 'unavailable';
 
 do $$
 begin
@@ -2304,6 +3153,52 @@ begin
           and breadth_data_date is not null
           and breadth_source is not null
           and char_length(trim(breadth_source)) > 0
+        )
+      );
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'market_daily_snapshots_sp500_breadth_counts_check'
+      and conrelid = 'public.market_daily_snapshots'::regclass
+  ) then
+    alter table public.market_daily_snapshots
+      add constraint market_daily_snapshots_sp500_breadth_counts_check
+      check (
+        (sp500_breadth_advancing is null or sp500_breadth_advancing >= 0)
+        and (sp500_breadth_declining is null or sp500_breadth_declining >= 0)
+        and (sp500_breadth_unchanged is null or sp500_breadth_unchanged >= 0)
+      );
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'market_daily_snapshots_sp500_breadth_status_check'
+      and conrelid = 'public.market_daily_snapshots'::regclass
+  ) then
+    alter table public.market_daily_snapshots
+      add constraint market_daily_snapshots_sp500_breadth_status_check
+      check (sp500_breadth_status in ('ok', 'unavailable'));
+  end if;
+
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'market_daily_snapshots_sp500_breadth_complete_check'
+      and conrelid = 'public.market_daily_snapshots'::regclass
+  ) then
+    alter table public.market_daily_snapshots
+      add constraint market_daily_snapshots_sp500_breadth_complete_check
+      check (
+        sp500_breadth_status = 'unavailable'
+        or (
+          sp500_breadth_net is not null
+          and sp500_breadth_advancing is not null
+          and sp500_breadth_declining is not null
+          and sp500_breadth_unchanged is not null
+          and sp500_breadth_net = sp500_breadth_advancing - sp500_breadth_declining
+          and sp500_breadth_data_date is not null
+          and sp500_breadth_source is not null
+          and char_length(trim(sp500_breadth_source)) > 0
         )
       );
   end if;
@@ -2606,6 +3501,19 @@ create policy "Users can read their own cash dividends"
     )
   );
 
+drop policy if exists "Users can read their own corporate events" on public.corporate_events;
+create policy "Users can read their own corporate events"
+  on public.corporate_events for select to authenticated
+  using (
+    (select auth.uid()) = user_id
+    and public.is_active_account()
+    and exists (
+      select 1 from public.portfolios
+      where portfolios.id = corporate_events.portfolio_id
+        and portfolios.user_id = (select auth.uid())
+    )
+  );
+
 drop policy if exists "Users can read their own goals" on public.goals;
 create policy "Users can read their own goals"
   on public.goals for select to authenticated
@@ -2718,6 +3626,7 @@ declare
   max_baseline_version bigint := 0;
   max_ledger_version bigint := 0;
   cash_dividend_rows jsonb := coalesce(p_backup->'data'->'cashDividends', '[]'::jsonb);
+  corporate_event_rows jsonb := coalesce(p_backup->'data'->'corporateEvents', '[]'::jsonb);
   row_data record;
 begin
   if current_user_id is null then
@@ -2740,6 +3649,10 @@ begin
   if p_backup->'data' ? 'cashDividends'
     and coalesce(jsonb_typeof(p_backup->'data'->'cashDividends'), '') <> 'array' then
     raise exception '現金股利資料清單格式無效';
+  end if;
+  if p_backup->'data' ? 'corporateEvents'
+    and coalesce(jsonb_typeof(p_backup->'data'->'corporateEvents'), '') <> 'array' then
+    raise exception '企業事件資料清單格式無效';
   end if;
   if coalesce(jsonb_typeof(p_backup->'data'->'trades'), '') <> 'array'
     or coalesce(jsonb_typeof(p_backup->'data'->'portfolioBaselineVersions'), '') <> 'array'
@@ -2778,6 +3691,7 @@ begin
       or current_portfolio.ledger_version <> 0
       or exists (select 1 from public.trades where portfolio_id = current_portfolio.id)
       or exists (select 1 from public.cash_dividends where portfolio_id = current_portfolio.id)
+      or exists (select 1 from public.corporate_events where portfolio_id = current_portfolio.id)
       or exists (select 1 from public.portfolio_baseline_versions where portfolio_id = current_portfolio.id)
       or exists (select 1 from public.portfolio_ledger_snapshots where portfolio_id = current_portfolio.id) then
       raise exception '目前投資組合不是空白，匯入不會合併或覆蓋';
@@ -2793,6 +3707,7 @@ begin
     or exists (select 1 from public.journal_entries where user_id = current_user_id)
     or exists (select 1 from public.trades where user_id = current_user_id)
     or exists (select 1 from public.cash_dividends where user_id = current_user_id)
+    or exists (select 1 from public.corporate_events where user_id = current_user_id)
     or exists (select 1 from public.portfolio_baseline_versions where user_id = current_user_id)
     or exists (select 1 from public.portfolio_ledger_snapshots where user_id = current_user_id) then
     raise exception '帳號已有個人資料，匯入不會合併或覆蓋';
@@ -2801,6 +3716,7 @@ begin
   if backup_portfolio is null
     and (jsonb_array_length(p_backup->'data'->'trades') > 0
       or jsonb_array_length(cash_dividend_rows) > 0
+      or jsonb_array_length(corporate_event_rows) > 0
       or jsonb_array_length(p_backup->'data'->'portfolioBaselineVersions') > 0
       or jsonb_array_length(p_backup->'data'->'portfolioLedgerSnapshots') > 0) then
     raise exception '沒有投資組合時不能匯入投組資料';
@@ -2829,6 +3745,7 @@ begin
     if imported_initial_state is null
       and (jsonb_array_length(p_backup->'data'->'trades') > 0
         or jsonb_array_length(cash_dividend_rows) > 0
+        or jsonb_array_length(corporate_event_rows) > 0
         or jsonb_array_length(p_backup->'data'->'portfolioBaselineVersions') > 0
         or jsonb_array_length(p_backup->'data'->'portfolioLedgerSnapshots') > 0) then
       raise exception '沒有起算資產時不能匯入投組歷史';
@@ -3048,6 +3965,76 @@ begin
       and source.previous_version_id is not null;
   end if;
 
+  if jsonb_array_length(corporate_event_rows) > 0 then
+    if imported_portfolio_id is null or imported_initial_state is null then
+      raise exception '企業事件缺少投資組合起算資產';
+    end if;
+    if exists (
+      select 1
+      from jsonb_to_recordset(corporate_event_rows) as source(
+        effective_at timestamptz
+      )
+      where source.effective_at is null or source.effective_at > now()
+    ) then
+      raise exception '企業事件生效日不能晚於現在';
+    end if;
+    insert into public.corporate_events (
+      id, portfolio_id, user_id, event_type, market, symbol, share_ratio, cash_amount,
+      currency, effective_at, created_at, transaction_group_id, version, status, previous_version_id,
+      voided_at, void_reason
+    )
+    select
+      source.id,
+      imported_portfolio_id,
+      current_user_id,
+      source.event_type,
+      source.market,
+      upper(trim(source.symbol)),
+      coalesce(source.share_ratio, 0),
+      coalesce(source.cash_amount, 0),
+      source.currency,
+      source.effective_at,
+      coalesce(source.created_at, now()),
+      source.transaction_group_id,
+      source.version,
+      source.status,
+      null,
+      source.voided_at,
+      source.void_reason
+    from jsonb_to_recordset(corporate_event_rows) as source(
+      id uuid, event_type text, market text, symbol text, share_ratio numeric,
+      cash_amount numeric, currency text, effective_at timestamptz, created_at timestamptz,
+      transaction_group_id uuid, version integer, status text, previous_version_id uuid,
+      voided_at timestamptz, void_reason text
+    );
+
+    if exists (
+      select 1
+      from jsonb_to_recordset(corporate_event_rows) as source(
+        id uuid, transaction_group_id uuid, version integer, previous_version_id uuid
+      )
+      where source.previous_version_id is not null
+        and not exists (
+          select 1
+          from public.corporate_events as previous_event
+          where previous_event.id = source.previous_version_id
+            and previous_event.portfolio_id = imported_portfolio_id
+            and previous_event.transaction_group_id = source.transaction_group_id
+            and previous_event.version < source.version
+        )
+    ) then
+      raise exception '企業事件版本鏈無效';
+    end if;
+    update public.corporate_events as target_event
+    set previous_version_id = source.previous_version_id
+    from jsonb_to_recordset(corporate_event_rows) as source(
+      id uuid, previous_version_id uuid
+    )
+    where target_event.id = source.id
+      and target_event.portfolio_id = imported_portfolio_id
+      and source.previous_version_id is not null;
+  end if;
+
   if imported_portfolio_id is not null and imported_initial_state is not null then
     imported_state := private.rebuild_portfolio_state(imported_portfolio_id, imported_initial_state, imported_initial_date);
   end if;
@@ -3060,7 +4047,7 @@ begin
       select source.*
       from jsonb_to_recordset(p_backup->'data'->'portfolioLedgerSnapshots') as source(
         id uuid, ledger_version bigint, baseline_version bigint, event_type text,
-        trade_id uuid, cash_dividend_id uuid, state jsonb, created_at timestamptz
+        trade_id uuid, cash_dividend_id uuid, corporate_event_id uuid, state jsonb, created_at timestamptz
       )
     loop
       perform private.validate_portfolio_state(row_data.state);
@@ -3076,13 +4063,19 @@ begin
       ) then
         raise exception '投組歷史快照的現金股利不存在';
       end if;
+      if row_data.corporate_event_id is not null and not exists (
+        select 1 from public.corporate_events
+        where id = row_data.corporate_event_id and portfolio_id = imported_portfolio_id
+      ) then
+        raise exception '投組歷史快照的企業事件不存在';
+      end if;
       insert into public.portfolio_ledger_snapshots (
         id, portfolio_id, user_id, ledger_version, baseline_version, event_type,
-        trade_id, cash_dividend_id, state, created_at
+        trade_id, cash_dividend_id, corporate_event_id, state, created_at
       )
       values (
         row_data.id, imported_portfolio_id, current_user_id, row_data.ledger_version,
-        row_data.baseline_version, row_data.event_type, row_data.trade_id, row_data.cash_dividend_id,
+        row_data.baseline_version, row_data.event_type, row_data.trade_id, row_data.cash_dividend_id, row_data.corporate_event_id,
         row_data.state, coalesce(row_data.created_at, now())
       );
     end loop;
@@ -3194,6 +4187,7 @@ begin
     'portfolio_imported', backup_portfolio is not null,
     'trade_count', jsonb_array_length(p_backup->'data'->'trades'),
     'cash_dividend_count', jsonb_array_length(cash_dividend_rows),
+    'corporate_event_count', jsonb_array_length(corporate_event_rows),
     'goal_count', jsonb_array_length(p_backup->'data'->'goals'),
     'watch_condition_count', jsonb_array_length(p_backup->'data'->'watchConditions'),
     'journal_count', jsonb_array_length(p_backup->'data'->'journalEntries')

@@ -359,3 +359,21 @@ flowchart LR
 - 結果／證據：`npm run check:realized-pnl`、`npm run check:portfolio`、`npm run build` 與 `git diff --check` 通過；build 仍有既有 client chunk 大小警告。本切片不新增 SQL 欄位或資料表。
 - 下一步／未解決：使用者需在已套用版本交易／起算資產 schema 的環境登入後，驗收有／無賣出、編輯、作廢／恢復、起算資產修正、雙幣別與手機版明細；本次尚未提交或 push。
 - AI 協作：依確認採用「先看結論，再展開明細」與中性口徑；不把計算結果包裝成買賣建議或稅務申報結果。
+
+### 每日摘要（AI 生成）
+- 以 c75c188 提交資料匯出／匯入、版面順序、快照區間與對應規則檢查；以 da787c4 加入行情來源與 AI 偏好，並串接 server-side provider 與每日批次。
+- 當日原始紀錄的 Phase 3 成本、股利與已實現損益切片，後於 9/12 由 f6b74b7 提交；9/11 當下仍是進行中／未提交。
+- 匯入匯出、Supabase schema／RLS、登入、外部行情／Gemini 與瀏覽器流程仍待 live 驗證；不把實作直接歸因為使用者 coding 能力。
+
+## 2026-09-12
+### 原始紀錄（自動整理）
+- 完成：提交 f6b74b7，加入交易手續費／交易稅、現金股利、已實現損益與對應匯入／匯出、UI 與檢查；提交 9d974db，加入可選投資組合 baseline date，讓交易、股利與已實現損益依起算日重算。
+- 原因：原因未記錄；commit 訊息明確記錄功能範圍。部分規則可由既有原始紀錄確認：費用由使用者輸入、股利保存實際入帳總額、不自動推定券商／稅務規則、已實現損益採加權平均成本。
+- 結果／證據：f6b74b7 已同步 origin/main；9d974db 已提交但尚未同步，main ahead 1，工作樹在本次日誌寫入前乾淨。12 個既有 check script、git diff --check 與 npm run build 均通過；build 有約 612 KB client chunk 警告。Supabase schema／RLS、登入後遠端資料、匯入匯出與瀏覽器流程仍待 live 驗證。
+- 下一步／未解決：先推送或由使用者確認 9d974db 的同步策略，再在正確 Supabase 專案執行最新 setup.sql；驗證 baseline date、成本／股利／已實現損益在新增、編輯、作廢／恢復、匯入匯出與雙幣別流程的遠端與瀏覽器結果。
+- AI 協作：本日對話沒有功能需求、交易規則取捨、使用者修改或 code review 紀錄；AI 只整理 commit／原始紀錄、執行既有 checks/build 與更新日誌，不把實作直接歸因於使用者能力。
+
+### 每日摘要（AI 生成）
+- 提交交易成本／股利／已實現損益切片，並讓投資組合可選起算日重算；相關匯入匯出、表單、清單與檢查同步更新。
+- 12 個既有 check script、production build 與 diff 檢查通過；build 有約 612 KB client chunk 警告。
+- f6b74b7 已同步 origin/main，9d974db 仍只在本地、main ahead 1；Supabase、登入、匯入匯出與瀏覽器流程待驗證。

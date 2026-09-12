@@ -30,7 +30,8 @@ bun install
 - 市場背景 S&P 500：FRED `SP500` → Yahoo Finance `^GSPC`
 - 市場背景 VIX：FRED `VIXCLS` → Yahoo Finance `^VIX`
 - 市場背景 Nasdaq 100：Yahoo Finance `^NDX`
-- 市場背景市場廣度：臺灣證交所 `twtazu_od` 整體市場的上漲／下跌／平盤家數；摘要資料過舊時，改用 TWSE `STOCK_DAY_ALL` 並嘗試合併櫃買中心每日收盤資料計算
+- 市場背景台股 Breadth：臺灣證交所 `twtazu_od` 整體市場的上漲／下跌／平盤家數；摘要資料過舊時，改用 TWSE `STOCK_DAY_ALL` 並嘗試合併櫃買中心每日收盤資料計算
+- 市場背景 S&P 500 Breadth：公開 S&P 500 成分股清單（Wikipedia API）＋Yahoo Finance 每日收盤價計算上漲／下跌／平盤家數
 - USD/TWD 匯率：Frankfurter（ECB）→ ExchangeRate-API
 
 Yahoo Finance 與 TWSE 不需要金鑰；Fugle、Alpha Vantage、FRED 使用 `.env` 中的 API 金鑰，FinMind token 可選。市場廣度的「淨」數值為上漲家數減下跌家數，不作為買賣訊號。市場背景每日保存到 `market_daily_snapshots`，USD/TWD 每日匯率保存到 `exchange_rate_daily_snapshots`，所有訪客可讀取，只有 server-side `NUXT_SUPABASE_SERVICE_ROLE_KEY` 可寫入。
@@ -70,9 +71,9 @@ where user_id = '替換成你的 user id';
 - 若手機與電腦同時修改，較舊畫面會收到提示，重新載入後再保存。
 - 記錄交易時可自行輸入手續費與交易稅；買入會計入現金支出與持股平均成本，賣出會從入帳現金扣除。
 - 記錄現金股利時輸入實際入帳總額；它會按入帳日期加入對應幣別現金，不自動推估每股股利、預扣稅或券商規則。
-- 費用與現金股利都不自動推定券商或稅務規則；已實現損益依有效賣出與加權平均成本推導，按台幣／美元分開顯示；股票股利、拆併股與除權息尚未計入。
+- 費用、現金股利與除權息現金都不自動推定券商或稅務規則；已實現損益依有效賣出與企業事件調整後的加權平均成本推導，按台幣／美元分開顯示。股票股利、拆股／合併與除權息會保存生效日、保留原始版本，並重算後續持股與現金。
 
-這份 SQL 會自動將既有交易視為第 1 版有效交易；過去已永久刪除的資料無法恢復。之後不要直接在 Supabase 資料表新增或修改交易，請從網站操作，才能保留版本與快照。
+這份 SQL 會自動將既有交易視為第 1 版有效交易；過去已永久刪除的資料無法恢復。之後不要直接在 Supabase 資料表新增或修改交易或企業事件，請從網站操作，才能保留版本與快照。
 
 市場背景手動更新目前依 client IP 每 10 分鐘最多一次，全站外部刷新 5 分鐘最多一次；這是單一 server process 的 MVP 保護，正式多機部署前應改用共享儲存的限流機制。一般讀取會先使用當天的共享快照。
 

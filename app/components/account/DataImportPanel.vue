@@ -107,7 +107,7 @@ function resetFeedback(): void {
       <strong>預覽資料</strong>
       <dl>
         <div><dt>投資組合</dt><dd>{{ preview.hasPortfolio ? `${preview.holdingCount} 檔目前持股` : '沒有投資組合資料' }}</dd></div>
-        <div><dt>交易與股利</dt><dd>{{ preview.tradeCount }} 筆交易（{{ preview.activeTradeCount }} 筆有效）・{{ preview.cashDividendCount }} 筆現金股利</dd></div>
+        <div><dt>交易與事件</dt><dd>{{ preview.tradeCount }} 筆交易（{{ preview.activeTradeCount }} 筆有效）・{{ preview.cashDividendCount }} 筆現金股利・{{ preview.corporateEventCount }} 筆企業事件</dd></div>
         <div><dt>版本記錄</dt><dd>{{ preview.baselineVersionCount }} 筆起算版本・{{ preview.ledgerSnapshotCount }} 筆歷史快照</dd></div>
         <div><dt>其他資料</dt><dd>{{ preview.goalCount }} 個目標・{{ preview.watchConditionCount }} 個留意條件・{{ preview.journalCount }} 則筆記</dd></div>
         <div><dt>每日資料</dt><dd>{{ preview.snapshotCount }} 筆資產快照・{{ preview.conclusionCount }} 則 AI 結論</dd></div>

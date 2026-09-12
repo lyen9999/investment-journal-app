@@ -26,7 +26,8 @@ const indicatorDefinitions: Array<{
   { key: 'sp500', label: 'S&P 500', description: '美國大型股市場每天收盤的位置。' },
   { key: 'vix', label: 'VIX', description: '觀察市場波動大小，不是買賣訊號。' },
   { key: 'nasdaq100', label: 'Nasdaq 100', description: '美國大型科技與成長股每天收盤的位置。' },
-  { key: 'breadth', label: '市場廣度 Breadth', description: '看今天台股上漲、下跌和平盤的家數。' },
+  { key: 'breadth', label: '台股 Breadth', description: '看今天台股上漲、下跌和平盤的家數。' },
+  { key: 'sp500Breadth', label: 'S&P 500 Breadth', description: '看今天 S&P 500 成分股上漲、下跌和平盤的家數。' },
 ]
 
 const indicators = computed<MarketIndicator[]>(() => indicatorDefinitions.map((definition) => {
@@ -71,6 +72,16 @@ function formatSignedPercent(value: number | null): string {
   return `${sign}${(Math.abs(value) * 100).toFixed(2)}%`
 }
 
+function isBreadthIndicator(indicator: MarketIndicator): boolean {
+  return indicator.key === 'breadth' || indicator.key === 'sp500Breadth'
+}
+
+function formatBreadthPercent(value: number, breadth: MarketIndicator['breadth']): string {
+  if (!breadth) return '—'
+  const total = breadth.advancing + breadth.declining + breadth.unchanged
+  return total > 0 ? `${((value / total) * 100).toFixed(1)}%` : '—'
+}
+
 function formatDate(value: string | null): string {
   return value ? value.replaceAll('-', '.') : '尚未取得'
 }
@@ -110,18 +121,18 @@ function formatDate(value: string | null): string {
           <strong>
             {{ indicator.status !== 'unavailable' && indicator.key === 'vix' && indicator.value !== null
               ? `VIX ${formatNumber(indicator.value)}`
-              : indicator.status !== 'unavailable' && indicator.key === 'breadth' && indicator.value !== null
-                ? `淨 ${formatSignedCount(indicator.value)}`
-                : formatNumber(indicator.value) }}
+            : indicator.status !== 'unavailable' && isBreadthIndicator(indicator) && indicator.value !== null
+              ? `淨 ${formatSignedCount(indicator.value)}`
+              : formatNumber(indicator.value) }}
           </strong>
-          <span v-if="indicator.status !== 'unavailable' && indicator.key === 'breadth' && indicator.breadth">
-            上漲 {{ formatCount(indicator.breadth.advancing) }} · 下跌 {{ formatCount(indicator.breadth.declining) }} · 平盤 {{ formatCount(indicator.breadth.unchanged) }}
+          <span v-if="indicator.status !== 'unavailable' && isBreadthIndicator(indicator) && indicator.breadth">
+            上漲 {{ formatCount(indicator.breadth.advancing) }}（{{ formatBreadthPercent(indicator.breadth.advancing, indicator.breadth) }}） · 下跌 {{ formatCount(indicator.breadth.declining) }}（{{ formatBreadthPercent(indicator.breadth.declining, indicator.breadth) }}） · 平盤 {{ formatCount(indicator.breadth.unchanged) }}（{{ formatBreadthPercent(indicator.breadth.unchanged, indicator.breadth) }}）
           </span>
-          <span v-if="indicator.status !== 'unavailable' && indicator.key === 'breadth' && indicator.change !== null">
+          <span v-if="indicator.status !== 'unavailable' && isBreadthIndicator(indicator) && indicator.change !== null">
             淨值較前一交易日 {{ formatSignedCount(indicator.change) }}
           </span>
-          <span v-else-if="indicator.status !== 'unavailable' && indicator.key === 'breadth'">還沒有上一個交易日可以比較</span>
-          <span v-else-if="indicator.status !== 'unavailable' && indicator.key !== 'vix' && indicator.key !== 'breadth' && indicator.change !== null">
+          <span v-else-if="indicator.status !== 'unavailable' && isBreadthIndicator(indicator)">還沒有上一個交易日可以比較</span>
+          <span v-else-if="indicator.status !== 'unavailable' && indicator.key !== 'vix' && !isBreadthIndicator(indicator) && indicator.change !== null">
             漲跌 {{ formatSignedNumber(indicator.change) }} · {{ formatSignedPercent(indicator.changePercent) }}
           </span>
           <span v-else-if="indicator.status !== 'unavailable' && indicator.key === 'vix' && indicator.change !== null">

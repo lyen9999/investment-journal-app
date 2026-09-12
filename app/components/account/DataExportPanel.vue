@@ -61,9 +61,10 @@ async function loadExportInput(client: SupabaseClient, userId: string): Promise<
     })
   }
 
-  const [trades, cashDividends, portfolioBaselineVersions, portfolioLedgerSnapshots, goals, watchConditions, dailyAssetSnapshots, dailyDataStatus, dailyAiConclusions, journalEntries] = await Promise.all([
+  const [trades, cashDividends, corporateEvents, portfolioBaselineVersions, portfolioLedgerSnapshots, goals, watchConditions, dailyAssetSnapshots, dailyDataStatus, dailyAiConclusions, journalEntries] = await Promise.all([
     scoped('trades', true),
     scoped('cash_dividends', true),
+    scoped('corporate_events', true),
     scoped('portfolio_baseline_versions', true),
     scoped('portfolio_ledger_snapshots', true),
     scoped('goals'),
@@ -79,6 +80,7 @@ async function loadExportInput(client: SupabaseClient, userId: string): Promise<
     portfolio,
     trades,
     cashDividends,
+    corporateEvents,
     portfolioBaselineVersions,
     portfolioLedgerSnapshots,
     goals,
@@ -139,7 +141,7 @@ function downloadTextFile(text: string, filename: string, type: string): void {
         {{ downloading === 'csv' ? '準備 CSV…' : '下載 CSV 可讀資料' }}
       </button>
     </div>
-    <p class="data-export-note">JSON 會保留交易版本歷史；CSV 只列出目前有效交易與目前資料。</p>
+    <p class="data-export-note">JSON 會保留交易與企業事件版本歷史；CSV 只列出目前有效交易、股利與企業事件。</p>
     <p v-if="message" class="data-export-message" role="status">{{ message }}</p>
     <p v-if="error" class="data-export-message data-export-message-error" role="alert">{{ error }}</p>
     <p v-if="!enabled" class="data-export-note">登入且帳號啟用後，就能下載自己的資料。</p>

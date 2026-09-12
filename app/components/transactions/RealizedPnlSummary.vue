@@ -98,7 +98,7 @@ function entryLabel(entry: RealizedPnlEntry): string {
       </div>
     </template>
 
-    <p class="footnote">比例＝已實現損益 ÷ 賣出股數分攤成本。現金股利另行記錄；股票股利、分割／合併等企業事件尚未計入。</p>
+    <p class="footnote">比例＝已實現損益 ÷ 賣出股數分攤成本。現金股利另行記錄；股票股利、拆股／合併與除權息會影響後續成本重算。</p>
   </section>
 </template>
 
