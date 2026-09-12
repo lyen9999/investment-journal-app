@@ -85,7 +85,7 @@ watch(() => props.dividend, resetForm, { immediate: true })
     <p class="trade-form-note">請輸入實際入帳總額；不自動推估每股股利、稅額或券商規則。</p>
     <p v-if="props.error" class="form-message form-message-error" role="alert">{{ props.error }}</p>
     <div class="trade-form-actions">
-      <button class="portfolio-button trade-submit" type="submit" :disabled="props.saving">
+      <button class="portfolio-button trade-submit" :class="props.dividend ? 'cur-edit' : 'cur-add'" type="submit" :disabled="props.saving">
         {{ props.saving ? '儲存中…' : props.dividend ? '更新這筆股利' : '記下這筆股利' }}
       </button>
       <button v-if="props.dividend" class="journal-cancel-button" type="button" :disabled="props.saving" @click="emit('cancel')">取消修改</button>

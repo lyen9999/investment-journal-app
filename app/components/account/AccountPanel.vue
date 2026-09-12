@@ -122,7 +122,7 @@ onMounted(() => void load())
 .account-delete-controls { display: grid; grid-template-columns: auto minmax(120px, 160px); align-content: center; gap: 7px 10px; min-width: 250px; }
 .account-delete-controls label { color: var(--muted); font-size: 11px; }
 .account-delete-controls input { min-height: 32px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--foreground, var(--ink)); font: inherit; font-size: 12px; }
-.account-delete-controls button { grid-column: 1 / -1; min-height: 32px; border: 1px solid var(--terracotta); border-radius: 6px; background: transparent; color: var(--terracotta); font: inherit; font-size: 11px; cursor: pointer; }
+.account-delete-controls button { grid-column: 1 / -1; min-height: 32px; border: 1px solid var(--terracotta); border-radius: 6px; background: transparent; color: var(--terracotta); font: inherit; font-size: 11px; cursor: var(--cur-delete, pointer); }
 .account-delete-controls button:hover { background: var(--terracotta-soft); }
 .account-delete-controls button:disabled { opacity: .55; cursor: not-allowed; }
 @media (max-width: 700px) {
