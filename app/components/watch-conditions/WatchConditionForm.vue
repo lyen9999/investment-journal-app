@@ -162,6 +162,7 @@ function submit(): void {
 .watch-form-submit {
   background: var(--terracotta);
   color: var(--card);
+  cursor: var(--cur-add, pointer);
 }
 
 .watch-form-cancel {

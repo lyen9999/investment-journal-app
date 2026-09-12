@@ -135,6 +135,7 @@ function formatDate(value: string): string {
 
 .news-refresh-button {
   min-height: 25px;
+  cursor: var(--cur-refresh, pointer);
 }
 
 .news-list {
@@ -150,6 +151,7 @@ function formatDate(value: string): string {
   gap: 16px;
   padding: 13px 0;
   border-bottom: 1px solid var(--line-light);
+  cursor: var(--cur-expand, pointer);
 }
 
 .news-card:hover strong {

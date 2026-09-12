@@ -186,6 +186,7 @@ function formatTime(value: string | null): string {
 .admin-actions button:hover, .admin-inline-form button:hover { background: var(--green-soft); }
 .admin-actions button:disabled, .admin-inline-form button:disabled { opacity: .5; cursor: not-allowed; }
 .admin-delete-trigger, .admin-delete-button { border-color: var(--terracotta) !important; color: var(--terracotta) !important; }
+.admin-delete-trigger:not(:disabled), .admin-delete-button:not(:disabled) { cursor: var(--cur-delete, pointer); }
 .admin-self-note { color: var(--quiet); font-size: 10px; }
 .admin-action-row td { background: color-mix(in srgb, var(--green-soft) 55%, transparent); }
 .admin-danger-row td { background: color-mix(in srgb, var(--terracotta-soft) 55%, transparent); }

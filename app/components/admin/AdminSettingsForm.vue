@@ -73,7 +73,7 @@ function save(): void {
 .admin-field > span { color: var(--muted); font-size: 11px; }
 .admin-field input, .admin-field textarea { width: 100%; box-sizing: border-box; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--foreground, var(--ink)); font: inherit; font-size: 12px; }
 .admin-field textarea { resize: vertical; }
-.admin-save-button { min-height: 34px; border: 1px solid var(--green); border-radius: 6px; background: var(--green); color: var(--surface); font: inherit; font-size: 11px; cursor: pointer; }
+.admin-save-button { min-height: 34px; border: 1px solid var(--green); border-radius: 6px; background: var(--green); color: var(--surface); font: inherit; font-size: 11px; cursor: var(--cur-edit, pointer); }
 .admin-save-button:hover { filter: brightness(.95); }
 .admin-save-button:disabled { opacity: .55; cursor: not-allowed; }
 .admin-inline-error { margin: 0; color: var(--terracotta); font-size: 11px; }

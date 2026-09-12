@@ -138,6 +138,7 @@ function save(): void {
 .quote-source-actions button:disabled, .quote-reset-button:disabled, .quote-save-button:disabled { cursor: not-allowed; opacity: .5; }
 .quote-preferences-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .quote-save-button { border-color: var(--green); background: var(--green); color: var(--surface); }
+.quote-save-button:not(:disabled) { cursor: var(--cur-edit, pointer); }
 .quote-save-button:hover { filter: brightness(.95); }
 .quote-preferences-message { margin: 14px 0 0; color: var(--muted); font-size: 11px; line-height: 1.5; }
 .quote-preferences-success { color: var(--green); }

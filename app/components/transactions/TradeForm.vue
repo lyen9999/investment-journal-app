@@ -116,7 +116,7 @@ watch(() => props.transaction, resetForm, { immediate: true })
     <p class="trade-form-note">費用由你輸入；不自動推定券商或稅務規則。</p>
     <p v-if="props.error" class="form-message form-message-error" role="alert">{{ props.error }}</p>
     <div class="trade-form-actions">
-      <button class="portfolio-button trade-submit" type="submit" :disabled="props.saving">
+      <button class="portfolio-button trade-submit" :class="props.transaction ? 'cur-edit' : 'cur-add'" type="submit" :disabled="props.saving">
         {{ props.saving ? '儲存中…' : props.transaction ? '更新這筆交易' : '記下這筆交易' }}
       </button>
       <button v-if="props.transaction" class="journal-cancel-button" type="button" :disabled="props.saving" @click="emit('cancel')">取消修改</button>
