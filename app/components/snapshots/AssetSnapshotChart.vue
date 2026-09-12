@@ -73,6 +73,22 @@ function formatSnapshotSignedMoney(snapshot: AssetSnapshot, value: number | null
   return amount === null ? '沒有資料' : formatSignedMoney(amount)
 }
 
+function formatBreakdownMoney(snapshot: AssetSnapshot, value: number | null): string {
+  return formatSnapshotSignedMoney(snapshot, value)
+}
+
+function transactionCountLabel(snapshot: AssetSnapshot): string {
+  const count = snapshot.details?.breakdown.transactions.length ?? 0
+  return count > 0 ? `${count} 筆` : '沒有'
+}
+
+function transactionLabel(transaction: NonNullable<AssetSnapshot['details']>['breakdown']['transactions'][number]): string {
+  const kind = transaction.kind === 'trade'
+    ? transaction.side === 'sell' ? '賣出' : '買入'
+    : '現金股利'
+  return `${kind}・${transaction.symbol}・${formatTransactionDate(transaction.occurredAt)}`
+}
+
 function currencyLabel(): string {
   return props.displayCurrency === 'TWD' ? '台幣' : '美元'
 }
@@ -88,6 +104,12 @@ function formatDateTime(value: string): string {
     hour12: false,
     timeZone: 'Asia/Taipei',
   }).format(new Date(value))
+}
+
+function formatTransactionDate(value: string): string {
+  const date = new Date(value)
+  if (!Number.isFinite(date.getTime())) return '日期沒有記錄'
+  return formatDate(new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Taipei' }).format(date))
 }
 </script>
 
@@ -156,6 +178,46 @@ function formatDateTime(value: string): string {
             </dd>
           </div>
         </dl>
+        <template v-if="snapshot.details">
+          <p class="snapshot-breakdown-title">和上一筆快照相比</p>
+          <dl class="snapshot-breakdown-values">
+            <div>
+              <dt>個股價格變動</dt>
+              <dd :class="{ positive: (snapshot.details.breakdown.stockPriceChange ?? 0) > 0, negative: (snapshot.details.breakdown.stockPriceChange ?? 0) < 0 }">
+                {{ formatBreakdownMoney(snapshot, snapshot.details.breakdown.stockPriceChange) }}
+              </dd>
+            </div>
+            <div>
+              <dt>匯率變動</dt>
+              <dd :class="{ positive: (snapshot.details.breakdown.exchangeRateChange ?? 0) > 0, negative: (snapshot.details.breakdown.exchangeRateChange ?? 0) < 0 }">
+                {{ formatBreakdownMoney(snapshot, snapshot.details.breakdown.exchangeRateChange) }}
+              </dd>
+            </div>
+            <div>
+              <dt>新增交易</dt>
+              <dd>{{ transactionCountLabel(snapshot) }}</dd>
+            </div>
+            <div>
+              <dt>現金變化</dt>
+              <dd :class="{ positive: (snapshot.details.breakdown.cashChange ?? 0) > 0, negative: (snapshot.details.breakdown.cashChange ?? 0) < 0 }">
+                {{ formatBreakdownMoney(snapshot, snapshot.details.breakdown.cashChange) }}
+              </dd>
+            </div>
+          </dl>
+          <ul v-if="snapshot.details.breakdown.transactions.length" class="snapshot-transactions">
+            <li v-for="transaction in snapshot.details.breakdown.transactions" :key="transaction.id">
+              {{ transactionLabel(transaction) }}
+            </li>
+          </ul>
+          <dl v-if="snapshot.details.breakdown.dataNotUpdated.length" class="snapshot-breakdown-status">
+            <div>
+              <dt>資料尚未更新</dt>
+              <dd>{{ snapshot.details.breakdown.dataNotUpdated.join('；') }}</dd>
+            </div>
+          </dl>
+          <p class="snapshot-breakdown-note">新增交易只列出期間內紀錄；現金變化已排除買賣造成的現金移動。</p>
+        </template>
+        <p v-else class="snapshot-breakdown-status">資料尚未更新：這筆歷史快照沒有拆解資料。</p>
         <p class="snapshot-source">資料來源：{{ snapshot.source ?? '舊快照沒有記錄' }}</p>
         <p class="snapshot-source">
           <template v-if="snapshot.usdToTwd !== null">
@@ -215,6 +277,17 @@ function formatDateTime(value: string): string {
 .snapshot-detail-values { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 12px 0 0; }
 .snapshot-detail-values div { display: grid; gap: 3px; }
 .snapshot-detail-values dd { margin: 0; font-family: var(--mono); font-size: 13px; font-weight: 600; }
+.snapshot-breakdown-title { margin: 16px 0 0; color: var(--quiet); font-size: 10px; font-weight: 600; }
+.snapshot-breakdown-values { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin: 10px 0 0; }
+.snapshot-breakdown-values div,
+.snapshot-breakdown-status div { display: grid; gap: 3px; }
+.snapshot-breakdown-values dt,
+.snapshot-breakdown-status dt { color: var(--quiet); font-family: var(--mono); font-size: 9px; }
+.snapshot-breakdown-values dd { margin: 0; font-family: var(--mono); font-size: 12px; font-weight: 600; }
+.snapshot-breakdown-status { margin: 10px 0 0; }
+.snapshot-breakdown-status dd { margin: 0; color: var(--ochre); font-family: var(--mono); font-size: 9px; line-height: 1.6; }
+.snapshot-breakdown-note { margin: 10px 0 0; color: var(--quiet); font-size: 9px; line-height: 1.5; }
+.snapshot-transactions { display: grid; gap: 4px; margin: 10px 0 0; padding-left: 16px; color: var(--muted); font-family: var(--mono); font-size: 9px; }
 .snapshot-source { margin: 10px 0 0; }
 
 @media (max-width: 520px) {
@@ -222,5 +295,6 @@ function formatDateTime(value: string): string {
   .snapshot-summary-item > span { font-size: 8px; }
   .snapshot-summary-item strong { font-size: 11px; }
   .snapshot-detail-head { display: grid; gap: 4px; }
+  .snapshot-breakdown-values { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 </style>

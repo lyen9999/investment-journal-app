@@ -425,6 +425,7 @@ assert.deepEqual(parseAssetSnapshotRow({
   cashValue: 2000,
   source: 'Fugle 行情＋投資組合計算',
   createdAt: '2026-08-27T01:00:00.000Z',
+  details: null,
 })
 
 const snapshotWithRate = parseAssetSnapshotRow({

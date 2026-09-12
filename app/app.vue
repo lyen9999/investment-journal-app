@@ -40,7 +40,15 @@ import {
 } from './utils/portfolio'
 import { useInvestmentSupabase } from './utils/supabase'
 import { normalizeGoalDraft, parseGoalRow } from './utils/goals'
-import { parseAssetSnapshotRow, snapshotDateRange, type SnapshotDateRange } from './utils/asset-snapshots'
+import {
+  buildAssetSnapshotDetails,
+  createAssetSnapshotValuation,
+  parseAssetSnapshotRow,
+  serializeAssetSnapshotDetails,
+  snapshotDateRange,
+  snapshotEventsBetween,
+  type SnapshotDateRange,
+} from './utils/asset-snapshots'
 import { parseExchangeRateData, type ExchangeRateData } from './utils/exchange-rate'
 import {
   AI_STALE_AFTER_MS,
@@ -230,6 +238,7 @@ function parseLedgerMutation(value: unknown): LedgerMutation {
 }
 
 const watchConditionSelect = 'id, market, symbol, target_type, condition_type, threshold, enabled, evaluation_state, lifecycle_state, last_value, last_data_date, triggered_at, ended_at, viewed_at, created_at, updated_at'
+const assetSnapshotSelect = 'id, snapshot_date, base_currency, usd_to_twd, exchange_rate_date, exchange_rate_source, total_value, total_unrealized_pnl, stock_value, cash_value, source, change_breakdown, created_at'
 
 useHead({
   title: '今日一覽｜投資日誌',
@@ -1981,7 +1990,7 @@ async function loadAssetSnapshots(userId: string): Promise<void> {
     while (isCurrent()) {
       const { data, error, count } = await supabase
         .from('daily_asset_snapshots')
-        .select('id, snapshot_date, base_currency, usd_to_twd, exchange_rate_date, exchange_rate_source, total_value, total_unrealized_pnl, stock_value, cash_value, source, created_at', { count: 'exact' })
+        .select(assetSnapshotSelect, { count: 'exact' })
         .eq('user_id', userId)
         .gte('snapshot_date', range.start)
         .lte('snapshot_date', range.end)
@@ -2009,12 +2018,12 @@ async function changeSnapshotRange(range: SnapshotDateRange): Promise<void> {
 async function captureDailyAssetSnapshot(): Promise<void> {
   if (!supabase || !currentUser.value || isPreviewPortfolio.value || !portfolioId.value) return
   if (quoteError.value) {
-    snapshotError.value = '行情還沒更新完整，今天先不建立資產快照。'
+    snapshotError.value = '資料尚未更新：行情還沒更新完整，今天先不建立資產快照。'
     return
   }
   const rate = exchangeRate.value
   if (hasForeignCurrency.value && (!rate || !rate.rateDate)) {
-    snapshotError.value = '匯率還沒取得，今天先不建立資產快照。'
+    snapshotError.value = '資料尚未更新：匯率還沒取得，今天先不建立資產快照。'
     return
   }
 
@@ -2023,13 +2032,50 @@ async function captureDailyAssetSnapshot(): Promise<void> {
     prices: marketPrices.value,
     usdToTwd: rate?.usdToTwd ?? 1,
   })
+  const snapshotDate = todayInTaipei()
+  const { data: previousRow, error: previousError } = await supabase
+    .from('daily_asset_snapshots')
+    .select(assetSnapshotSelect)
+    .eq('user_id', currentUser.value.id)
+    .lt('snapshot_date', snapshotDate)
+    .order('snapshot_date', { ascending: false })
+    .order('id', { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  if (previousError) throw previousError
+
+  const previousSnapshot = previousRow ? parseAssetSnapshotRow(previousRow) : null
+  const valuation = createAssetSnapshotValuation(
+    portfolio.value,
+    marketPrices.value,
+    hasForeignCurrency.value ? rate?.usdToTwd ?? null : null,
+  )
+  const staleQuoteLabels = [...quoteStaleKeys.value]
+    .map((key) => holdingNames[key] ?? key.split(':')[1] ?? key)
+  const details = buildAssetSnapshotDetails(
+    valuation,
+    previousSnapshot?.details?.valuation ?? null,
+    snapshotEventsBetween(transactions.value, cashDividends.value, {
+      fromDate: previousSnapshot?.snapshotDate ?? null,
+      toDate: snapshotDate,
+      baselineDate: initialPortfolioDate.value,
+    }),
+    {
+      dataNotUpdated: [
+        ...(previousSnapshot && !previousSnapshot.details ? ['前一筆快照沒有拆解資料'] : []),
+        ...(staleQuoteLabels.length > 0 ? [`行情尚未更新：${staleQuoteLabels.join('、')}`] : []),
+        ...(exchangeRateStale.value ? ['匯率尚未更新'] : []),
+      ],
+      previousSnapshotAvailable: Boolean(previousSnapshot),
+    },
+  )
   const round = (value: number) => Math.round(value * 100) / 100
   const roundRate = (value: number) => Math.round(value * 100_000_000) / 100_000_000
   const { error } = await supabase
     .from('daily_asset_snapshots')
-    .insert({
+    .upsert({
       user_id: currentUser.value.id,
-      snapshot_date: todayInTaipei(),
+      snapshot_date: snapshotDate,
       base_currency: 'TWD',
       ...(rate
         ? {
@@ -2042,10 +2088,11 @@ async function captureDailyAssetSnapshot(): Promise<void> {
       total_unrealized_pnl: round(summary.totalUnrealizedPnl),
       stock_value: round(summary.stockValue),
       cash_value: round(summary.cashValue),
+      change_breakdown: serializeAssetSnapshotDetails(details),
       source: `${quoteSourceLabel.value}＋投資組合計算`,
-    })
+    }, { onConflict: 'user_id,snapshot_date' })
 
-  if (error && error.code !== '23505') throw error
+  if (error) throw error
 }
 
 async function refreshDailyAssetSnapshots(userId: string): Promise<void> {

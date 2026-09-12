@@ -12,12 +12,22 @@ import {
   holdingKey,
   parsePortfolioState,
   type PortfolioState,
+  type TransactionRecord,
+  type CashDividend,
 } from '../../../app/utils/portfolio'
+import {
+  buildAssetSnapshotDetails,
+  createAssetSnapshotValuation,
+  parseAssetSnapshotRow,
+  serializeAssetSnapshotDetails,
+  snapshotEventsBetween,
+} from '../../../app/utils/asset-snapshots'
 import { createMarketDatabaseClient } from '../../utils/market-background'
 import {
   resolveDailyExchangeRate,
 } from '../../utils/exchange-rate'
 import type { ExchangeRateData } from '../../../app/utils/exchange-rate'
+import { isDailyDataStale } from '../../../app/utils/data-freshness'
 import {
   fetchMarketQuotes,
   type QuoteRequest,
@@ -30,6 +40,7 @@ import {
 } from '../../utils/today-conclusion'
 
 const JOB_NAME = 'investment-journal-daily-batch'
+const assetSnapshotSelect = 'id, snapshot_date, base_currency, usd_to_twd, exchange_rate_date, exchange_rate_source, total_value, total_unrealized_pnl, stock_value, cash_value, source, change_breakdown, created_at'
 
 type JobStatus = 'running' | 'success' | 'partial' | 'failed'
 type DataStageStatus = 'pending' | 'success' | 'partial' | 'failed' | 'skipped'
@@ -49,8 +60,10 @@ interface JobRunRow {
 }
 
 interface PortfolioRow {
+  id: string
   user_id: string
   state: unknown
+  initial_date: string | null
 }
 
 interface JournalEntryContext {
@@ -61,6 +74,8 @@ interface JournalEntryContext {
 
 interface ParsedPortfolio {
   userId: string
+  portfolioId: string
+  initialDate: string | null
   state: PortfolioState
 }
 
@@ -208,11 +223,87 @@ async function saveAssetSnapshot(
   summary: ReturnType<typeof calculatePortfolioSummary>,
   sources: Record<string, string>,
   exchangeRate: ExchangeRateData | null,
+  portfolioId: string,
+  state: PortfolioState,
+  prices: Record<string, number>,
+  baselineDate: string | null,
+  dataNotUpdated: string[] = [],
 ): Promise<void> {
   const sourceLabels = [...new Set(Object.values(sources))]
   const source = sourceLabels.length > 0
     ? `${sourceLabels.join('、')}＋每日批次`
     : '每日批次（無持股）'
+  const [{ data: previousRow, error: previousError }, { data: tradeRows, error: tradeError }, { data: dividendRows, error: dividendError }] = await Promise.all([
+    client
+      .from('daily_asset_snapshots')
+      .select(assetSnapshotSelect)
+      .eq('user_id', userId)
+      .lt('snapshot_date', snapshotDate)
+      .order('snapshot_date', { ascending: false })
+      .order('id', { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+    client
+      .from('trades')
+      .select('id, side, market, symbol, quantity, price, fee, tax, currency, occurred_at, created_at, status')
+      .eq('portfolio_id', portfolioId),
+    client
+      .from('cash_dividends')
+      .select('id, market, symbol, amount, currency, occurred_at, created_at, status')
+      .eq('portfolio_id', portfolioId),
+  ])
+  if (previousError) throw previousError
+  if (tradeError) throw tradeError
+  if (dividendError) throw dividendError
+
+  const previousSnapshot = previousRow ? parseAssetSnapshotRow(previousRow) : null
+  const trades = (tradeRows ?? []).map((trade): TransactionRecord => ({
+    id: String(trade.id),
+    side: trade.side,
+    market: trade.market,
+    symbol: String(trade.symbol),
+    quantity: Number(trade.quantity),
+    price: Number(trade.price),
+    fee: Number(trade.fee ?? 0),
+    tax: Number(trade.tax ?? 0),
+    currency: trade.currency,
+    occurredAt: String(trade.occurred_at),
+    createdAt: String(trade.created_at),
+    status: trade.status,
+  }))
+  const cashDividends = (dividendRows ?? []).map((dividend): CashDividend => ({
+    id: String(dividend.id),
+    market: dividend.market,
+    symbol: String(dividend.symbol),
+    amount: Number(dividend.amount),
+    currency: dividend.currency,
+    occurredAt: String(dividend.occurred_at),
+    createdAt: String(dividend.created_at),
+    status: dividend.status,
+  }))
+  const valuation = createAssetSnapshotValuation(
+    state,
+    prices,
+    exchangeRate && (state.cash.USD > 0 || state.holdings.some((holding) => holding.currency === 'USD'))
+      ? exchangeRate.usdToTwd
+      : null,
+  )
+  const details = buildAssetSnapshotDetails(
+    valuation,
+    previousSnapshot?.details?.valuation ?? null,
+    snapshotEventsBetween(trades, cashDividends, {
+      fromDate: previousSnapshot?.snapshotDate ?? null,
+      toDate: snapshotDate,
+      baselineDate,
+    }),
+    {
+      dataNotUpdated: [
+        ...(previousSnapshot && !previousSnapshot.details ? ['前一筆快照沒有拆解資料'] : []),
+        ...dataNotUpdated,
+      ],
+      previousSnapshotAvailable: Boolean(previousSnapshot),
+    },
+  )
   const { error } = await client
     .from('daily_asset_snapshots')
     .upsert({
@@ -230,6 +321,7 @@ async function saveAssetSnapshot(
       total_unrealized_pnl: toNumber(summary.totalUnrealizedPnl),
       stock_value: toNumber(summary.stockValue),
       cash_value: toNumber(summary.cashValue),
+      change_breakdown: serializeAssetSnapshotDetails(details),
       source,
     }, { onConflict: 'user_id,snapshot_date' })
 
@@ -326,7 +418,7 @@ export default defineEventHandler(async (event) => {
   try {
     const { data, error } = await client
       .from('portfolios')
-      .select('user_id, state')
+      .select('id, user_id, state, initial_date')
       .not('initial_state', 'is', null)
 
     if (error) throw error
@@ -358,7 +450,12 @@ export default defineEventHandler(async (event) => {
     const invalid: InvalidPortfolio[] = []
     for (const portfolio of portfolios) {
       try {
-        parsed.push({ userId: portfolio.user_id, state: parsePortfolioState(portfolio.state) })
+        parsed.push({
+          userId: portfolio.user_id,
+          portfolioId: portfolio.id,
+          initialDate: portfolio.initial_date,
+          state: parsePortfolioState(portfolio.state),
+        })
       } catch (error) {
         invalid.push({ userId: portfolio.user_id, message: errorMessage(error) })
       }
@@ -442,6 +539,11 @@ export default defineEventHandler(async (event) => {
       const userSources = Object.fromEntries(
         userQuoteKeys.filter((key) => sources[key]).map((key) => [key, sources[key]]),
       )
+      const staleQuoteLabels = userQuoteKeys
+        .filter((key) => isDailyDataStale(userDataDates[key], {
+          timeZone: key.startsWith('US:') ? 'America/New_York' : 'Asia/Taipei',
+        }))
+        .map((key) => key.split(':')[1] ?? key)
       const missingSymbols = missingQuoteKeys(state, quotes)
 
       if (missingSymbols.length > 0) {
@@ -457,7 +559,7 @@ export default defineEventHandler(async (event) => {
           missingSymbols,
           quoteDataDates: userDataDates,
           quoteSources: userSources,
-          message: `行情資料不完整，暫不保存資產快照與 AI 結論：${missingSymbols.join('、')}`,
+          message: `資料尚未更新：行情資料不完整，暫不保存資產快照與 AI 結論：${missingSymbols.join('、')}`,
         })
         continue
       }
@@ -476,7 +578,7 @@ export default defineEventHandler(async (event) => {
           missingSymbols: [],
           quoteDataDates: userDataDates,
           quoteSources: userSources,
-          message: exchangeRateWarning ?? '匯率目前無法取得，含美元資產的快照與 AI 結論暫不保存。',
+          message: `資料尚未更新：${exchangeRateWarning ?? '匯率目前無法取得，含美元資產的快照與 AI 結論暫不保存。'}`,
         })
         continue
       }
@@ -488,7 +590,22 @@ export default defineEventHandler(async (event) => {
       })
 
       try {
-        await saveAssetSnapshot(client, portfolio.user_id, runDate, summary, userSources, exchangeRate)
+        await saveAssetSnapshot(
+          client,
+          portfolio.user_id,
+          runDate,
+          summary,
+          userSources,
+          exchangeRate,
+          parsedPortfolio.portfolioId,
+          state,
+          prices,
+          parsedPortfolio.initialDate,
+          [
+            ...(staleQuoteLabels.length > 0 ? [`行情尚未更新：${staleQuoteLabels.join('、')}`] : []),
+            ...(exchangeRateWarning && hasForeignCurrency ? [exchangeRateWarning] : []),
+          ],
+        )
       } catch (error) {
         counts.failed += 1
         await saveDailyStatus(client, {

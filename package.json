@@ -13,6 +13,7 @@
     "check:cash-dividends": "node --experimental-strip-types scripts/check-cash-dividends.ts",
     "check:realized-pnl": "node --experimental-strip-types scripts/check-realized-pnl.ts",
     "check:snapshots": "node --experimental-strip-types scripts/check-snapshot-range.ts",
+    "check:snapshot-attribution": "node --experimental-strip-types scripts/check-snapshot-attribution.ts",
     "check:export": "node --experimental-strip-types scripts/check-export.ts",
     "check:import": "node --experimental-strip-types scripts/check-import.ts",
     "check:layouts": "node --experimental-strip-types scripts/check-layouts.ts",

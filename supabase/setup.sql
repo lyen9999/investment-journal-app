@@ -2062,6 +2062,7 @@ create table if not exists public.daily_asset_snapshots (
   total_unrealized_pnl numeric(20, 2),
   stock_value numeric(20, 2) not null check (stock_value >= 0),
   cash_value numeric(20, 2) not null check (cash_value >= 0),
+  change_breakdown jsonb check (change_breakdown is null or jsonb_typeof(change_breakdown) = 'object'),
   source text,
   created_at timestamptz not null default now(),
   unique (user_id, snapshot_date)
@@ -2084,6 +2085,22 @@ alter table public.daily_asset_snapshots
 
 alter table public.daily_asset_snapshots
   add column if not exists exchange_rate_source text;
+
+alter table public.daily_asset_snapshots
+  add column if not exists change_breakdown jsonb;
+
+do $$
+begin
+  if not exists (
+    select 1 from pg_constraint
+    where conname = 'daily_asset_snapshots_change_breakdown_object_check'
+      and conrelid = 'public.daily_asset_snapshots'::regclass
+  ) then
+    alter table public.daily_asset_snapshots
+      add constraint daily_asset_snapshots_change_breakdown_object_check
+      check (change_breakdown is null or jsonb_typeof(change_breakdown) = 'object');
+  end if;
+end $$;
 
 alter table public.daily_asset_snapshots enable row level security;
 
@@ -3125,17 +3142,18 @@ begin
   insert into public.daily_asset_snapshots (
     id, user_id, snapshot_date, base_currency, usd_to_twd, exchange_rate_date,
     exchange_rate_source, total_value, total_unrealized_pnl, stock_value, cash_value,
-    source, created_at
+    change_breakdown, source, created_at
   )
   select source.id, current_user_id, source.snapshot_date, source.base_currency, source.usd_to_twd,
     source.exchange_rate_date, source.exchange_rate_source, source.total_value,
-    source.total_unrealized_pnl, source.stock_value, source.cash_value, source.source,
+    source.total_unrealized_pnl, source.stock_value, source.cash_value, source.change_breakdown,
+    source.source,
     coalesce(source.created_at, now())
   from jsonb_to_recordset(p_backup->'data'->'dailyAssetSnapshots') as source(
     id uuid, snapshot_date date, base_currency text, usd_to_twd numeric,
     exchange_rate_date date, exchange_rate_source text, total_value numeric,
-    total_unrealized_pnl numeric, stock_value numeric, cash_value numeric, source text,
-    created_at timestamptz
+    total_unrealized_pnl numeric, stock_value numeric, cash_value numeric, change_breakdown jsonb,
+    source text, created_at timestamptz
   );
 
   insert into public.daily_data_status (
