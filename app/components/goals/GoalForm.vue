@@ -86,7 +86,7 @@ watch(() => props.goal, resetForm, { immediate: true })
     </div>
     <p v-if="props.error" class="goal-form-message goal-form-message-error" role="alert">{{ props.error }}</p>
     <div class="goal-form-actions">
-      <button class="goal-form-submit" type="submit" :disabled="props.saving">
+      <button class="goal-form-submit" :class="props.goal ? 'cur-edit' : 'cur-add'" type="submit" :disabled="props.saving">
         {{ props.saving ? '儲存中…' : props.goal ? '更新目標' : '記下這個目標' }}
       </button>
       <button v-if="props.goal" class="goal-form-cancel" type="button" :disabled="props.saving" @click="emit('cancel')">取消修改</button>
@@ -168,6 +168,9 @@ watch(() => props.goal, resetForm, { immediate: true })
   cursor: not-allowed;
   opacity: .55;
 }
+
+.goal-form-submit.cur-add:not(:disabled) { cursor: var(--cur-add, pointer); }
+.goal-form-submit.cur-edit:not(:disabled) { cursor: var(--cur-edit, pointer); }
 
 @media (max-width: 780px) {
   .goal-form { grid-template-columns: 1fr 1fr; }

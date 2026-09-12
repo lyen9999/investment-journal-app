@@ -102,7 +102,7 @@ watch(
       <div class="trade-field"><label for="initial-twd">一開始有多少台幣現金？</label><input id="initial-twd" v-model="form.twd" type="number" min="0" step="0.01" placeholder="例如 500000"></div>
       <div class="trade-field"><label for="initial-usd">一開始有多少美元現金？</label><input id="initial-usd" v-model="form.usd" type="number" min="0" step="0.01" placeholder="例如 1000"></div>
     </div>
-    <div class="initial-holdings-head"><strong>目前持有的股票／ETF（可不填）</strong><button class="transaction-edit-button" type="button" @click="addHolding">加一檔持股</button></div>
+    <div class="initial-holdings-head"><strong>目前持有的股票／ETF（可不填）</strong><button class="transaction-edit-button cur-add" type="button" @click="addHolding">加一檔持股</button></div>
     <div v-for="(holding, index) in form.holdings" :key="holding.id" class="initial-holding-row">
       <select v-model="holding.market" :aria-label="`第 ${index + 1} 筆目前持股市場`"><option value="TW">台股</option><option value="US">美股</option></select>
       <input v-model="holding.symbol" type="text" placeholder="股票／ETF 代號" :aria-label="`第 ${index + 1} 筆目前持有的股票／ETF 代號`" required>
@@ -112,7 +112,7 @@ watch(
     </div>
     <p v-if="error" class="form-message form-message-error" role="alert">{{ error }}</p>
     <div class="trade-form-actions">
-      <button class="portfolio-button trade-submit" type="submit" :disabled="saving">{{ saving ? '儲存中…' : props.editing ? '儲存起算資產' : '確認起算資產' }}</button>
+      <button class="portfolio-button trade-submit" :class="props.editing ? 'cur-edit' : 'cur-add'" type="submit" :disabled="saving">{{ saving ? '儲存中…' : props.editing ? '儲存起算資產' : '確認起算資產' }}</button>
       <button v-if="props.editing" class="journal-cancel-button" type="button" :disabled="saving" @click="emit('cancel')">取消</button>
     </div>
   </form>

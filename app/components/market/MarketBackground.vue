@@ -183,7 +183,7 @@ function formatDate(value: string | null): string {
   border-radius: 999px;
   background: transparent;
   color: var(--ink);
-  cursor: pointer;
+  cursor: var(--cur-refresh, pointer);
   font: inherit;
   font-size: 10px;
 }

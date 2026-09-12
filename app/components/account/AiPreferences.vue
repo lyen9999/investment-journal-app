@@ -184,6 +184,7 @@ function save(): void {
 .ai-preferences-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .ai-save-button, .ai-reset-button { min-height: 32px; padding: 6px 10px; border: 1px solid var(--line); border-radius: 5px; background: transparent; color: var(--foreground, var(--ink)); font: inherit; font-size: 10px; cursor: pointer; }
 .ai-save-button { border-color: var(--green); background: var(--green); color: var(--surface); }
+.ai-save-button:not(:disabled) { cursor: var(--cur-edit, pointer); }
 .ai-reset-button:hover { background: var(--green-soft); }
 .ai-save-button:hover { filter: brightness(.95); }
 .ai-save-button:disabled, .ai-reset-button:disabled { cursor: not-allowed; opacity: .5; }

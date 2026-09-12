@@ -570,6 +570,17 @@ const layoutError = shallowRef('')
 const isLayoutEditing = shallowRef(false)
 const draggedModule = shallowRef<ModuleKey | null>(null)
 const dropTargetModule = shallowRef<ModuleKey | null>(null)
+const theme = shallowRef<'light' | 'dark'>('light')
+const selectedHoldingKey = shallowRef<string | null>(null)
+const moreMenuOpen = shallowRef(false)
+
+function closeMoreMenu(): void {
+  moreMenuOpen.value = false
+}
+
+function toggleMoreMenu(): void {
+  moreMenuOpen.value = !moreMenuOpen.value
+}
 let scrollTriggerCleanup: (() => void) | null = null
 let scrollTriggerRefresh: (() => void) | null = null
 let parallaxPanel: HTMLElement | null = null
@@ -1160,6 +1171,8 @@ watch(() => route.fullPath, async () => {
   isLayoutEditing.value = false
   draggedModule.value = null
   dropTargetModule.value = null
+  selectedHoldingKey.value = null
+  moreMenuOpen.value = false
   resetDashboardPointer()
   await nextTick()
   void setupScrollTrigger()
@@ -1249,6 +1262,51 @@ const portfolioSummary = computed<PortfolioSummary | null>(() => {
 const realizedPnlReport = computed(() => initialPortfolio.value
   ? calculateRealizedPnl(initialPortfolio.value, transactions.value, initialPortfolioDate.value, corporateEvents.value)
   : null)
+
+const selectedHolding = computed(() => {
+  if (!selectedHoldingKey.value || !portfolioSummary.value) return null
+  return portfolioSummary.value.holdings.find(
+    (holding) => holdingKey(holding.market, holding.symbol) === selectedHoldingKey.value,
+  ) ?? null
+})
+
+function openHoldingDetail(market: Market, symbol: string): void {
+  selectedHoldingKey.value = holdingKey(market, symbol)
+}
+
+function closeHoldingDetail(): void {
+  selectedHoldingKey.value = null
+}
+
+const THEME_STORAGE_KEY = 'investment-journal-theme'
+
+function readStoredTheme(): 'light' | 'dark' {
+  try {
+    const stored = window.localStorage.getItem(THEME_STORAGE_KEY)
+    if (stored === 'dark' || stored === 'light') return stored
+  } catch {
+    // Fall through to system preference below.
+  }
+  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) return 'dark'
+  return 'light'
+}
+
+function applyTheme(next: 'light' | 'dark'): void {
+  theme.value = next
+  if (typeof document !== 'undefined') {
+    document.documentElement.classList.toggle('theme-dark', next === 'dark')
+    document.documentElement.setAttribute('data-theme', next)
+  }
+  try {
+    window.localStorage.setItem(THEME_STORAGE_KEY, next)
+  } catch {
+    // Keep the theme in memory when local storage is unavailable.
+  }
+}
+
+function toggleTheme(): void {
+  applyTheme(theme.value === 'dark' ? 'light' : 'dark')
+}
 
 const quoteSourceLabel = computed(() => {
   const sources = [...new Set(Object.values(quoteSources.value))]
@@ -3702,6 +3760,7 @@ async function signOut(): Promise<void> {
 let authSubscription: { unsubscribe: () => void } | null = null
 
 onMounted(async () => {
+  applyTheme(readStoredTheme())
   journalForm.entryDate = todayInTaipei()
   loadLocalLayouts(null)
   loadLocalQuoteSourcePreferences(null)
@@ -3758,38 +3817,52 @@ onUnmounted(() => {
 
 <template>
 <div class="shell">
-    <aside class="sidebar" aria-label="主要導覽">
-      <div class="brand">
-        <div class="brand-mark" aria-hidden="true">意</div>
-        <div>
-        <p class="brand-name">我的投資日誌</p>
-        <p class="brand-caption">每天留一點時間，看看自己的投資</p>
-        </div>
+    <header class="site-header">
+      <div class="header-inner">
+        <NuxtLink class="brand" to="/">
+          <span class="brand-mark" aria-hidden="true">意</span>
+          <span class="brand-name">我的投資日誌</span>
+        </NuxtLink>
+        <nav class="primary-nav" aria-label="主要導覽">
+          <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'today' }" to="/" :aria-current="routeSection === 'today' ? 'page' : undefined">今日一覽</NuxtLink>
+          <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'portfolio' }" to="/portfolio" :aria-current="routeSection === 'portfolio' ? 'page' : undefined">我的投資</NuxtLink>
+          <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'goals' }" to="/goals" :aria-current="routeSection === 'goals' ? 'page' : undefined">生活目標</NuxtLink>
+          <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'notes' }" to="/notes" :aria-current="routeSection === 'notes' ? 'page' : undefined">投資筆記</NuxtLink>
+          <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'market' }" to="/market" :aria-current="routeSection === 'market' ? 'page' : undefined">市場背景</NuxtLink>
+          <div
+            class="more-menu"
+            @mouseenter="moreMenuOpen = true"
+            @mouseleave="moreMenuOpen = false"
+          >
+            <button
+              type="button"
+              class="nav-link more-summary"
+              :class="{ 'nav-link-active': ['news', 'snapshots', 'transactions', 'attention', 'account', 'admin'].includes(routeSection) }"
+              :aria-expanded="moreMenuOpen"
+              aria-haspopup="true"
+              @click="toggleMoreMenu"
+            >更多</button>
+            <div v-show="moreMenuOpen" class="more-panel" role="menu" aria-label="更多功能" @click="closeMoreMenu">
+              <NuxtLink class="more-link" :class="{ 'more-link-active': routeSection === 'news' }" to="/news" role="menuitem">新聞整理</NuxtLink>
+              <NuxtLink class="more-link" :class="{ 'more-link-active': routeSection === 'snapshots' }" to="/snapshots" role="menuitem">資產快照</NuxtLink>
+              <NuxtLink class="more-link" :class="{ 'more-link-active': routeSection === 'transactions' }" to="/transactions" role="menuitem">交易紀錄</NuxtLink>
+              <NuxtLink class="more-link" :class="{ 'more-link-active': routeSection === 'attention' }" to="/attention" role="menuitem">需要留意</NuxtLink>
+              <NuxtLink v-if="currentUser" class="more-link" :class="{ 'more-link-active': routeSection === 'account' }" to="/account" role="menuitem">我的帳號</NuxtLink>
+              <NuxtLink v-if="currentUser && isAdmin" class="more-link" :class="{ 'more-link-active': routeSection === 'admin' }" to="/admin" role="menuitem">管理帳號與系統</NuxtLink>
+            </div>
+          </div>
+          <button
+            class="theme-button"
+            type="button"
+            :aria-label="theme === 'dark' ? '切換成亮色主題' : '切換成深色主題'"
+            @click="toggleTheme"
+          >
+            <svg v-if="theme === 'dark'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="4.2"></circle><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"></path></svg>
+            <svg v-else width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"></path></svg>
+          </button>
+        </nav>
       </div>
-
-      <p class="sidebar-note">不用急著做決定，<br>先把今天看懂。</p>
-
-      <p class="nav-label">今天要看什麼</p>
-      <nav class="nav">
-        <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'today' }" to="/" :aria-current="routeSection === 'today' ? 'page' : undefined">今日一覽</NuxtLink>
-        <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'news' }" to="/news" :aria-current="routeSection === 'news' ? 'page' : undefined">新聞整理</NuxtLink>
-        <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'portfolio' }" to="/portfolio" :aria-current="routeSection === 'portfolio' ? 'page' : undefined">我的投資</NuxtLink>
-        <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'snapshots' }" to="/snapshots" :aria-current="routeSection === 'snapshots' ? 'page' : undefined">資產快照</NuxtLink>
-        <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'goals' }" to="/goals" :aria-current="routeSection === 'goals' ? 'page' : undefined">生活目標</NuxtLink>
-        <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'attention' }" to="/attention" :aria-current="routeSection === 'attention' ? 'page' : undefined">需要留意</NuxtLink>
-        <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'notes' }" to="/notes" :aria-current="routeSection === 'notes' ? 'page' : undefined">投資筆記</NuxtLink>
-        <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'transactions' }" to="/transactions" :aria-current="routeSection === 'transactions' ? 'page' : undefined">交易紀錄</NuxtLink>
-        <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'market' }" to="/market" :aria-current="routeSection === 'market' ? 'page' : undefined">市場背景</NuxtLink>
-        <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'technical-analysis' }" to="/technical-analysis" :aria-current="routeSection === 'technical-analysis' ? 'page' : undefined">技術分析</NuxtLink>
-        <NuxtLink v-if="currentUser" class="nav-link" :class="{ 'nav-link-active': routeSection === 'account' }" to="/account" :aria-current="routeSection === 'account' ? 'page' : undefined">我的帳號</NuxtLink>
-        <NuxtLink v-if="currentUser && isAdmin" class="nav-link" :class="{ 'nav-link-active': routeSection === 'admin' }" to="/admin" :aria-current="routeSection === 'admin' ? 'page' : undefined">管理帳號與系統</NuxtLink>
-      </nav>
-
-      <div class="sidebar-footer">
-        <div class="updated">今天</div>
-        <p>{{ todayShortLabel }}<br>台北時間</p>
-      </div>
-    </aside>
+    </header>
 
     <main id="today" class="content">
       <header class="page-head">
@@ -3943,7 +4016,7 @@ onUnmounted(() => {
             <div class="summary-actions">
               <button
                 v-if="currentUser"
-                class="portfolio-button"
+                class="portfolio-button cur-refresh"
                 type="button"
                 :disabled="todayConclusionLoading || dataLoading"
                 @click="refreshTodayConclusion"
@@ -4040,14 +4113,14 @@ onUnmounted(() => {
               <div class="portfolio-actions">
                 <button
                   v-if="currentUser"
-                  class="portfolio-button"
+                  class="portfolio-button cur-refresh"
                   type="button"
                   :disabled="dataLoading || portfolioRefreshLoading"
                   @click="refreshPortfolioData"
                 >
                   {{ portfolioRefreshLoading ? '更新中…' : '更新行情' }}
                 </button>
-                <NuxtLink class="portfolio-button" to="/transactions">看交易紀錄</NuxtLink>
+                <NuxtLink class="portfolio-button cur-expand" to="/transactions">看交易紀錄</NuxtLink>
                 <label class="currency-setting" for="display-currency">
                   <span>總額用</span>
                   <select
@@ -4064,6 +4137,7 @@ onUnmounted(() => {
               </div>
             </div>
 
+            <template v-if="!selectedHolding">
             <div class="portfolio-rate" role="status">
               <template v-if="exchangeRate && effectiveUsdToTwd">
                 <span>匯率 1 USD = {{ formatExchangeRate(effectiveUsdToTwd) }} TWD</span>
@@ -4122,11 +4196,14 @@ onUnmounted(() => {
 
             <div id="portfolio-details" class="portfolio-details">
               <div v-if="portfolioSummary.holdings.length > 0" class="holdings">
-                <div
+                <button
                   v-for="holding in portfolioSummary.holdings"
                   :id="holdingDetailId(holding.market, holding.symbol)"
                   :key="holdingKey(holding.market, holding.symbol)"
-                  class="holding"
+                  type="button"
+                  class="holding holding-clickable"
+                  :aria-label="`查看 ${holding.symbol} 的個股明細`"
+                  @click="openHoldingDetail(holding.market, holding.symbol)"
                 >
                   <div>
                     <strong>{{ holdingNames[holdingKey(holding.market, holding.symbol)] ?? holding.symbol }}</strong>
@@ -4141,7 +4218,7 @@ onUnmounted(() => {
                     <span>占比 {{ formatPercent(holding.allocation) }}</span>
                     <span>未實現 {{ formatSignedMoney(holding.unrealizedPnl, holding.currency) }}</span>
                   </div>
-                </div>
+                </button>
               </div>
               <p v-else class="portfolio-empty-copy">還沒有持股；完成第一筆買入後，會在這裡看到。</p>
               <div id="portfolio-cash-details" class="holding cash-detail">
@@ -4163,6 +4240,37 @@ onUnmounted(() => {
             <p v-else-if="quoteError" class="data-warning" role="status">{{ quoteError }}</p>
             <p v-else-if="quoteFreshnessMessage" class="data-warning" role="status">{{ quoteFreshnessMessage }}</p>
             <p v-else-if="quoteUpdatedAt" class="footnote">行情更新於 {{ formatTransactionDate(quoteUpdatedAt) }}；來源：{{ quoteSourceLabel }}；收盤後會顯示最近一筆可用價格。</p>
+            </template>
+
+            <template v-else>
+            <div class="stock-detail">
+              <button class="back-link" type="button" @click="closeHoldingDetail">返回我的投資</button>
+              <p class="page-kicker">{{ selectedHolding.market === 'TW' ? '台股 TW' : '美股 US' }}</p>
+              <h2 class="stock-detail-title">{{ selectedHolding.symbol }} {{ holdingNames[holdingKey(selectedHolding.market, selectedHolding.symbol)] ?? '' }}</h2>
+              <p class="page-intro-meta">資料日期 {{ formatQuoteDataDate(quoteDataDates[holdingKey(selectedHolding.market, selectedHolding.symbol)]) }} · 來源 {{ quoteSources[holdingKey(selectedHolding.market, selectedHolding.symbol)] ?? '尚未取得' }}</p>
+
+              <div class="detail-price-card">
+                <div class="detail-price">
+                  <strong>{{ formatMoney(selectedHolding.currentPrice, selectedHolding.currency) }}</strong>
+                  <span :class="selectedHolding.unrealizedPnl >= 0 ? 'positive' : 'negative'">累積 {{ formatSignedMoney(selectedHolding.unrealizedPnl, selectedHolding.currency) }}</span>
+                </div>
+                <p class="chart-caption">目前串接的行情來源只提供即時價格，還沒有逐日歷史股價；這裡先不畫走勢圖，等之後串上歷史股價來源再補上。</p>
+              </div>
+
+              <section class="section-block">
+                <p class="section-label">我的持倉</p>
+                <div class="detail-stats">
+                  <div class="detail-stat-row"><span>持有股數</span><strong>{{ formatQuantity(selectedHolding.quantity) }} 股</strong></div>
+                  <div class="detail-stat-row"><span>平均成本</span><strong>{{ formatMoney(selectedHolding.averageCost, selectedHolding.currency) }}</strong></div>
+                  <div class="detail-stat-row"><span>市值</span><strong>{{ formatMoney(selectedHolding.marketValue, selectedHolding.currency) }}</strong></div>
+                  <div class="detail-stat-row"><span>未實現損益</span><strong :class="selectedHolding.unrealizedPnl >= 0 ? 'positive' : 'negative'">{{ formatSignedMoney(selectedHolding.unrealizedPnl, selectedHolding.currency) }}</strong></div>
+                  <div class="detail-stat-row"><span>占投資組合</span><strong>{{ formatPercent(selectedHolding.allocation) }}</strong></div>
+                  <div class="detail-stat-row"><span>行情狀態</span><strong>{{ quoteSourceStatus(holdingKey(selectedHolding.market, selectedHolding.symbol)) }}</strong></div>
+                </div>
+              </section>
+              <button class="text-link" type="button" @click="closeHoldingDetail">返回我的投資</button>
+            </div>
+            </template>
           </section>
 
           <section
@@ -4192,7 +4300,7 @@ onUnmounted(() => {
                 </div>
               </div>
               <div class="portfolio-actions">
-                <button v-if="currentUser" class="portfolio-button" type="button" @click="toggleGoalForm">
+                <button v-if="currentUser" class="portfolio-button cur-add" type="button" @click="toggleGoalForm">
                   {{ showGoalForm ? '收起設定' : '新增目標' }}
                 </button>
                 <span class="tag">{{ currentUser ? goalCountLabel : '示範目標' }}</span>
@@ -4288,7 +4396,7 @@ onUnmounted(() => {
               </div>
             </div>
             <div class="portfolio-actions">
-              <button class="portfolio-button" type="button" @click="toggleTradeForm">
+              <button class="portfolio-button cur-add" type="button" @click="toggleTradeForm">
                 {{ showTradeForm ? '收起設定' : '記一筆交易' }}
               </button>
               <span class="tag">{{ transactionCountLabel }}</span>
@@ -4347,7 +4455,7 @@ onUnmounted(() => {
                 <p>有實際入帳時記下來，金額會按入帳日期加入對應幣別現金。</p>
               </div>
               <div class="portfolio-actions">
-                <button class="portfolio-button" type="button" @click="toggleCashDividendForm">
+                <button class="portfolio-button cur-add" type="button" @click="toggleCashDividendForm">
                   {{ showCashDividendForm ? '收起設定' : '記一筆現金股利' }}
                 </button>
                 <span class="tag">{{ cashDividendCountLabel }}</span>
@@ -4451,7 +4559,12 @@ onUnmounted(() => {
               <label for="journal-content">今天想留下什麼？</label>
               <textarea id="journal-content" v-model="journalForm.content" rows="4" maxlength="2000" placeholder="例如：今天沒有交易，但我發現自己看到下跌時有點焦慮。" required></textarea>
             </div>
-            <button class="portfolio-button journal-submit" type="submit" :disabled="journalLoading || journalSaving || dataLoading">
+            <button
+              class="portfolio-button journal-submit"
+              :class="editingJournalId ? 'cur-edit' : 'cur-add'"
+              type="submit"
+              :disabled="journalLoading || journalSaving || dataLoading"
+            >
               {{ journalSaving ? '儲存中…' : editingJournalId ? '更新筆記' : '儲存筆記' }}
             </button>
             <button v-if="editingJournalId" class="journal-cancel-button" type="button" :disabled="journalSaving" @click="cancelJournalEdit">取消編輯</button>
@@ -4530,7 +4643,7 @@ onUnmounted(() => {
                 </div>
               </div>
               <div class="portfolio-actions">
-                <button v-if="currentUser" class="portfolio-button" type="button" @click="toggleWatchForm">
+                <button v-if="currentUser" class="portfolio-button cur-add" type="button" @click="toggleWatchForm">
                   {{ showWatchForm ? '收起設定' : '設定條件' }}
                 </button>
                 <span class="tag">{{ currentUser ? watchCountLabel : '示範條件' }}</span>
@@ -4613,6 +4726,10 @@ onUnmounted(() => {
 </template>
 
 <style>
+/* ============================================================
+   設計系統 — 取自 Claude Design「晨間投資日誌」prototype
+   （uploads/investment-journal-montage-prototype.html）
+   ============================================================ */
 :root {
       --paper: oklch(0.965 0.026 85);
       --paper-deep: oklch(0.93 0.035 78);
@@ -8339,4 +8456,499 @@ onUnmounted(() => {
         grid-column: 1 / -1 !important;
       }
     }
+:root {
+  --canvas: #F7F5F0;
+  --surface: #FBFAF6;
+  --paper: var(--canvas);
+  --paper-deep: #EFEBE1;
+  --card: var(--surface);
+  --card-foreground: var(--ink);
+  --ink: #3E3B35;
+  --foreground: var(--ink);
+  --muted: #68645D;
+  --muted-foreground: var(--muted);
+  --quiet: var(--muted);
+  --line: #DDDAD0;
+  --line-light: var(--line);
+  --border: var(--line);
+  --green: #547365;
+  --leaf: var(--green);
+  --primary: var(--green);
+  --primary-foreground: var(--surface);
+  --green-soft: #EEF2ED;
+  --leaf-soft: var(--green-soft);
+  --ochre: #7A5E47;
+  --ochre-soft: #F1E9DF;
+  --terracotta: #A83B32;
+  --terracotta-soft: #F6E7E4;
+  --sky: #5E7F8C;
+  --sky-soft: #E9EFF1;
+  --accent-blue: var(--sky);
+  --accent-coral: var(--terracotta);
+  --sun: var(--ochre);
+  --green-line: #8EA094;
+  --grid-line: rgba(120, 150, 190, .16);
+  --radius: 2px;
+  --shadow-x: 0px;
+  --shadow-y: 0px;
+  --sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans TC", sans-serif;
+  --serif: "Noto Serif TC", "Songti TC", Georgia, serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  --cur-expand: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0Ij48Y2lyY2xlIGN4PSIxMiIgY3k9IjEyIiByPSI4LjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzU0NzM2NSIgc3Ryb2tlLXdpZHRoPSIxLjciLz48L3N2Zz4=") 12 12, pointer;
+  --cur-refresh: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0Ij48cGF0aCBkPSJNNi4zIDkuOGE2IDYgMCAwIDEgMTAuNi0yLjYiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzU0NzM2NSIgc3Ryb2tlLXdpZHRoPSIxLjYiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxwYXRoIGQ9Ik0xNy43IDE0LjJhNiA2IDAgMCAxLTEwLjYgMi42IiBmaWxsPSJub25lIiBzdHJva2U9IiM1NDczNjUiIHN0cm9rZS13aWR0aD0iMS42IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48cGF0aCBkPSJNMTcuNiA0LjZ2NC4yaC00LjIiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzU0NzM2NSIgc3Ryb2tlLXdpZHRoPSIxLjYiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxwYXRoIGQ9Ik02LjQgMTkuNHYtNC4yaDQuMiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjNTQ3MzY1IiBzdHJva2Utd2lkdGg9IjEuNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9zdmc+") 12 12, pointer;
+  --cur-add: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0Ij48Y2lyY2xlIGN4PSIxMiIgY3k9IjEyIiByPSI4LjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzdBNUU0NyIgc3Ryb2tlLXdpZHRoPSIxLjciLz48cGF0aCBkPSJNMTIgOHY4TTggMTJoOCIgc3Ryb2tlPSIjN0E1RTQ3IiBzdHJva2Utd2lkdGg9IjEuNyIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PC9zdmc+") 12 12, pointer;
+  --cur-edit: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0Ij48Y2lyY2xlIGN4PSIxMiIgY3k9IjEyIiByPSI4LjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzVFN0Y4QyIgc3Ryb2tlLXdpZHRoPSIxLjciLz48cGF0aCBkPSJNMTQuMSA3LjdhMS4zNSAxLjM1IDAgMCAxIDEuOSAxLjlMOS43IDE1LjlsLTIuNS42LjYtMi41eiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjNUU3RjhDIiBzdHJva2Utd2lkdGg9IjEuMjUiIHN0cm9rZS1saW5lam9pbj0icm91bmQiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjwvc3ZnPg==") 12 12, pointer;
+  --cur-delete: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0Ij48Y2lyY2xlIGN4PSIxMiIgY3k9IjEyIiByPSI4LjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI0E4M0IzMiIgc3Ryb2tlLXdpZHRoPSIxLjciLz48cGF0aCBkPSJNOS4yIDkuMmw1LjYgNS42TTE0LjggOS4ybC01LjYgNS42IiBzdHJva2U9IiNBODNCMzIiIHN0cm9rZS13aWR0aD0iMS43IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48L3N2Zz4=") 12 12, pointer;
+}
+
+:root:not([data-theme="light"]) {
+  @media (prefers-color-scheme: dark) {
+    --canvas: #1B1A17;
+    --surface: #242320;
+    --ink: #ECE7DD;
+    --muted: #A29B8F;
+    --line: #3B382F;
+    --green: #8FB39C;
+    --green-soft: #26312A;
+    --ochre: #D0A377;
+    --ochre-soft: #33291E;
+    --terracotta: #E2938A;
+    --terracotta-soft: #3A2422;
+    --sky: #9FC2CE;
+    --sky-soft: #1F2C2F;
+    --green-line: #6C8A78;
+    --grid-line: rgba(130, 160, 210, .10);
+    --paper-deep: #242320;
+
+    --cur-expand: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0Ij48Y2lyY2xlIGN4PSIxMiIgY3k9IjEyIiByPSI4LjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzhGQjM5QyIgc3Ryb2tlLXdpZHRoPSIxLjciLz48L3N2Zz4=") 12 12, pointer;
+    --cur-refresh: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0Ij48cGF0aCBkPSJNNi4zIDkuOGE2IDYgMCAwIDEgMTAuNi0yLjYiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzhGQjM5QyIgc3Ryb2tlLXdpZHRoPSIxLjYiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxwYXRoIGQ9Ik0xNy43IDE0LjJhNiA2IDAgMCAxLTEwLjYgMi42IiBmaWxsPSJub25lIiBzdHJva2U9IiM4RkIzOUMiIHN0cm9rZS13aWR0aD0iMS42IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48cGF0aCBkPSJNMTcuNiA0LjZ2NC4yaC00LjIiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzhGQjM5QyIgc3Ryb2tlLXdpZHRoPSIxLjYiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxwYXRoIGQ9Ik02LjQgMTkuNHYtNC4yaDQuMiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjOEZCMzlDIiBzdHJva2Utd2lkdGg9IjEuNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9zdmc+") 12 12, pointer;
+    --cur-add: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0Ij48Y2lyY2xlIGN4PSIxMiIgY3k9IjEyIiByPSI4LjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI0QwQTM3NyIgc3Ryb2tlLXdpZHRoPSIxLjciLz48cGF0aCBkPSJNMTIgOHY4TTggMTJoOCIgc3Ryb2tlPSIjRDBBMzc3IiBzdHJva2Utd2lkdGg9IjEuNyIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PC9zdmc+") 12 12, pointer;
+    --cur-edit: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0Ij48Y2lyY2xlIGN4PSIxMiIgY3k9IjEyIiByPSI4LjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzlGQzJDRSIgc3Ryb2tlLXdpZHRoPSIxLjciLz48cGF0aCBkPSJNMTQuMSA3LjdhMS4zNSAxLjM1IDAgMCAxIDEuOSAxLjlMOS43IDE1LjlsLTIuNS42LjYtMi41eiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjOUZDMkNFIiBzdHJva2Utd2lkdGg9IjEuMjUiIHN0cm9rZS1saW5lam9pbj0icm91bmQiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjwvc3ZnPg==") 12 12, pointer;
+    --cur-delete: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0Ij48Y2lyY2xlIGN4PSIxMiIgY3k9IjEyIiByPSI4LjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI0UyOTM4QSIgc3Ryb2tlLXdpZHRoPSIxLjciLz48cGF0aCBkPSJNOS4yIDkuMmw1LjYgNS42TTE0LjggOS4ybC01LjYgNS42IiBzdHJva2U9IiNFMjkzOEEiIHN0cm9rZS13aWR0aD0iMS43IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48L3N2Zz4=") 12 12, pointer;
+  }
+}
+
+html.theme-dark,
+:root[data-theme="dark"] {
+  --canvas: #1B1A17;
+  --surface: #242320;
+  --ink: #ECE7DD;
+  --muted: #A29B8F;
+  --line: #3B382F;
+  --green: #8FB39C;
+  --green-soft: #26312A;
+  --ochre: #D0A377;
+  --ochre-soft: #33291E;
+  --terracotta: #E2938A;
+  --terracotta-soft: #3A2422;
+  --sky: #9FC2CE;
+  --sky-soft: #1F2C2F;
+  --green-line: #6C8A78;
+  --grid-line: rgba(130, 160, 210, .10);
+  --paper-deep: #242320;
+
+  --cur-expand: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0Ij48Y2lyY2xlIGN4PSIxMiIgY3k9IjEyIiByPSI4LjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzhGQjM5QyIgc3Ryb2tlLXdpZHRoPSIxLjciLz48L3N2Zz4=") 12 12, pointer;
+  --cur-refresh: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0Ij48cGF0aCBkPSJNNi4zIDkuOGE2IDYgMCAwIDEgMTAuNi0yLjYiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzhGQjM5QyIgc3Ryb2tlLXdpZHRoPSIxLjYiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjxwYXRoIGQ9Ik0xNy43IDE0LjJhNiA2IDAgMCAxLTEwLjYgMi42IiBmaWxsPSJub25lIiBzdHJva2U9IiM4RkIzOUMiIHN0cm9rZS13aWR0aD0iMS42IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48cGF0aCBkPSJNMTcuNiA0LjZ2NC4yaC00LjIiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzhGQjM5QyIgc3Ryb2tlLXdpZHRoPSIxLjYiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxwYXRoIGQ9Ik02LjQgMTkuNHYtNC4yaDQuMiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjOEZCMzlDIiBzdHJva2Utd2lkdGg9IjEuNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PC9zdmc+") 12 12, pointer;
+  --cur-add: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0Ij48Y2lyY2xlIGN4PSIxMiIgY3k9IjEyIiByPSI4LjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI0QwQTM3NyIgc3Ryb2tlLXdpZHRoPSIxLjciLz48cGF0aCBkPSJNMTIgOHY4TTggMTJoOCIgc3Ryb2tlPSIjRDBBMzc3IiBzdHJva2Utd2lkdGg9IjEuNyIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PC9zdmc+") 12 12, pointer;
+  --cur-edit: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0Ij48Y2lyY2xlIGN4PSIxMiIgY3k9IjEyIiByPSI4LjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzlGQzJDRSIgc3Ryb2tlLXdpZHRoPSIxLjciLz48cGF0aCBkPSJNMTQuMSA3LjdhMS4zNSAxLjM1IDAgMCAxIDEuOSAxLjlMOS43IDE1LjlsLTIuNS42LjYtMi41eiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjOUZDMkNFIiBzdHJva2Utd2lkdGg9IjEuMjUiIHN0cm9rZS1saW5lam9pbj0icm91bmQiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjwvc3ZnPg==") 12 12, pointer;
+  --cur-delete: url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgdmlld0JveD0iMCAwIDI0IDI0Ij48Y2lyY2xlIGN4PSIxMiIgY3k9IjEyIiByPSI4LjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI0UyOTM4QSIgc3Ryb2tlLXdpZHRoPSIxLjciLz48cGF0aCBkPSJNOS4yIDkuMmw1LjYgNS42TTE0LjggOS4ybC01LjYgNS42IiBzdHJva2U9IiNFMjkzOEEiIHN0cm9rZS13aWR0aD0iMS43IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz48L3N2Zz4=") 12 12, pointer;
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  min-width: 320px;
+  margin: 0;
+  background-color: var(--canvas);
+  background-image:
+    repeating-linear-gradient(0deg, var(--grid-line) 0 1px, transparent 1px 18px),
+    repeating-linear-gradient(90deg, var(--grid-line) 0 1px, transparent 1px 18px);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: 16px;
+  line-height: 1.7;
+  transition: background-color .2s ease, color .2s ease;
+}
+button, input, textarea, select { font: inherit; color: inherit; }
+button { border: 0; background: transparent; cursor: pointer; touch-action: manipulation; }
+a { color: inherit; text-decoration: none; }
+button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible, summary:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 2px;
+}
+h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
+.sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
+}
+
+/* ---------- 版面骨架 ---------- */
+.shell { display: flex; flex-direction: column; min-height: 100vh; }
+
+.site-header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  border-bottom: .5px solid var(--line);
+  background: var(--canvas);
+}
+.header-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  max-width: 1100px;
+  min-height: 64px;
+  margin: 0 auto;
+  padding: 0 24px;
+}
+.brand { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
+.brand-mark {
+  display: flex; align-items: center; justify-content: center;
+  width: 30px; height: 30px; border-radius: 50%;
+  border: .5px solid var(--line); background: var(--surface);
+  font-family: var(--serif); font-size: 14px;
+}
+.brand-name { font-family: var(--serif); font-size: 15px; letter-spacing: .02em; }
+.primary-nav { display: flex; align-items: center; gap: 22px; row-gap: 8px; flex-wrap: wrap; justify-content: flex-end; position: relative; }
+.nav-link {
+  position: relative; display: inline-flex; align-items: center;
+  min-height: 44px; padding: 10px 0;
+  color: var(--muted); font-size: 12px; letter-spacing: .02em;
+  list-style: none;
+}
+.nav-link::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: 6px; height: 1px; background: transparent;
+}
+.nav-link:hover, .nav-link-active { color: var(--ink); }
+.nav-link-active::after { background: var(--green); }
+.more-menu { position: relative; padding-bottom: 12px; margin-bottom: -12px; }
+.more-summary { cursor: pointer; }
+.more-summary::after { content: " ▾"; font-size: 10px; }
+.more-panel {
+  position: absolute; top: 44px; right: 0; z-index: 6;
+  display: flex; flex-direction: column; width: 180px; padding: 8px;
+  border: .5px solid var(--line); border-radius: 14px;
+  background: var(--surface); box-shadow: 0 6px 20px rgba(30, 28, 22, .1);
+}
+.more-link {
+  display: block; min-height: 40px; padding: 9px 10px; border-radius: 8px;
+  color: var(--ink); font-size: 12px;
+}
+.more-link:hover, .more-link-active { background: var(--green-soft); color: var(--green); }
+.theme-button, .account-button {
+  display: flex; align-items: center; justify-content: center;
+  width: 40px; height: 40px; border-radius: 50%; color: var(--muted);
+}
+.theme-button:hover, .account-button:hover { color: var(--ink); background: var(--green-soft); }
+
+.content { width: min(1100px, calc(100% - 48px)); margin: 0 auto; padding: 32px 0 96px; flex: 1; }
+
+.page-head {
+  display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap;
+  gap: 20px; margin-bottom: 22px;
+}
+.page-kicker { margin: 0 0 8px; color: var(--muted); font-family: var(--mono); font-size: 10px; font-weight: 600; letter-spacing: .16em; text-transform: uppercase; }
+.page-head h1 { font-size: 27px; line-height: 1.35; letter-spacing: -.01em; text-wrap: balance; }
+.page-description { max-width: 60ch; margin: 10px 0 0; color: var(--muted); font-size: 14px; }
+.head-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; color: var(--muted); font-family: var(--mono); font-size: 11px; text-align: right; }
+.head-meta strong { color: var(--ink); font-family: var(--sans); font-weight: 500; }
+
+/* ---------- 帳號狀態列 ---------- */
+.auth-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  margin-bottom: 26px; padding: 14px 18px;
+  border: .5px solid var(--line); border-left: 2px solid var(--ochre);
+  border-radius: var(--radius); background: var(--surface); color: var(--muted); font-size: 13px;
+}
+.auth-label { margin: 0 0 3px; font-family: var(--mono); font-size: 10px; letter-spacing: .1em; text-transform: uppercase; }
+.auth-bar strong { display: block; color: var(--ink); font-weight: 500; }
+.auth-preview-note { display: block; margin-top: 4px; font-size: 12px; }
+.auth-error { margin: 6px 0 0; color: var(--terracotta); }
+
+/* ---------- 版面容器 ---------- */
+.dashboard {
+  display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 20px;
+  perspective: 1200px;
+}
+.dashboard.is-route-page { display: block; }
+.dashboard.is-route-page > * { margin-top: 20px; }
+.dashboard.is-route-page > *:first-child { margin-top: 0; }
+.two-column, .lower-grid { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+@media (max-width: 900px) {
+  .dashboard { grid-template-columns: minmax(0, 1fr); }
+  .dashboard [data-module-key], .two-column > *, .lower-grid > * { grid-column: 1 / -1 !important; }
+  .two-column, .lower-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+.page-turn-enter-active, .page-turn-leave-active { transition: opacity .22s ease, transform .22s ease; }
+.page-turn-enter-from { opacity: 0; transform: translateY(6px); }
+.page-turn-leave-to { opacity: 0; transform: translateY(-4px); }
+
+.route-outlet { display: none; }
+
+/* ---------- 卡片 / 模組 ---------- */
+.module, .ui-card {
+  border: .5px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  padding: 24px 26px;
+}
+[data-module-key] { transition: opacity .14s ease, outline-color .14s ease; }
+.is-layout-editing [data-module-key] { cursor: grab; outline: 1px dashed transparent; outline-offset: 4px; }
+.is-layout-editing [data-module-key]:hover { outline-color: var(--line); }
+.module-dragging { opacity: .4; cursor: grabbing; }
+.module-drop-target { outline: 2px dashed var(--green) !important; outline-offset: 4px; }
+.is-layout-editing [data-module-key] { position: relative; }
+.is-layout-editing [data-module-key]::before {
+  content: "⠿";
+  position: absolute; top: -10px; left: -10px;
+  display: flex; align-items: center; justify-content: center;
+  width: 22px; height: 22px; border-radius: 50%;
+  border: .5px solid var(--line); background: var(--surface); color: var(--muted);
+  font-size: 13px; box-shadow: 0 1px 3px rgba(0, 0, 0, .12);
+}
+
+.module-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 14px; }
+.module-title { display: flex; align-items: baseline; gap: 12px; }
+.module-title .number { color: var(--muted); font-family: var(--mono); font-size: 10px; font-weight: 600; letter-spacing: .1em; }
+.module-title .label { margin: 0 0 4px; color: var(--muted); font-family: var(--mono); font-size: 10px; font-weight: 600; letter-spacing: .1em; }
+.module-title h2 { font-size: 18px; }
+.summary-actions, .portfolio-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+
+/* ---------- 按鈕 / 徽章 ---------- */
+.portfolio-button, .ui-button {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 40px; padding: 8px 14px;
+  border: .5px solid var(--line); border-radius: var(--radius);
+  background: var(--surface); color: var(--green); font-size: 12px; white-space: nowrap;
+  transition: border-color .14s ease, background .14s ease, color .14s ease;
+}
+.portfolio-button:hover, .ui-button:hover { border-color: var(--green); }
+.portfolio-button:disabled, .ui-button:disabled { opacity: .5; cursor: not-allowed; }
+.ui-button-default { background: var(--green); border-color: var(--green); color: var(--surface); }
+.ui-button-default:hover { background: var(--green); opacity: .9; }
+.ui-button-ghost { border-color: transparent; background: transparent; }
+.ui-button-sm { min-height: 36px; padding: 6px 12px; font-size: 11px; }
+.layout-edit-button[aria-pressed="true"] { border-color: var(--green); color: var(--ink); background: var(--green-soft); }
+
+/* ---------- 情境鼠標：一般瀏覽維持系統原生箭頭，只有下列動作換成對應圖示 ---------- */
+.cur-expand { cursor: var(--cur-expand); }
+.cur-refresh { cursor: var(--cur-refresh); }
+.cur-add { cursor: var(--cur-add); }
+.cur-edit { cursor: var(--cur-edit); }
+.cur-delete { cursor: var(--cur-delete); }
+.holding-clickable,
+.allocation-detail-link,
+.back-link,
+.text-link,
+.summary-details summary {
+  cursor: var(--cur-expand);
+}
+.journal-edit-button, .transaction-edit-button { cursor: var(--cur-edit); }
+.journal-delete-button, .transaction-delete-button { cursor: var(--cur-delete); }
+.trade-submit, .journal-submit { cursor: var(--cur-add); }
+
+.ui-badge {
+  display: inline-flex; align-items: center; min-height: 24px; padding: 3px 10px;
+  border: .5px solid var(--line); border-radius: 999px;
+  color: var(--muted); font-family: var(--mono); font-size: 10px; letter-spacing: .04em;
+}
+.ui-badge-warm { border-color: var(--ochre); color: var(--ochre); background: var(--ochre-soft); }
+.ui-badge-outline { background: transparent; }
+.tag {
+  display: inline-flex; align-items: center; min-height: 24px; padding: 3px 10px;
+  border: .5px solid var(--line); border-radius: 999px;
+  color: var(--muted); font-family: var(--mono); font-size: 10px;
+}
+
+/* ---------- 文字狀態 ---------- */
+.footnote { margin: 14px 0 0; color: var(--muted); font-size: 11px; line-height: 1.7; }
+.data-status { margin: 10px 0; color: var(--muted); font-size: 13px; }
+.data-warning { margin: 10px 0; padding: 10px 14px; border-left: 2px solid var(--terracotta); background: var(--terracotta-soft); color: var(--ink); font-size: 12px; border-radius: var(--radius); }
+.holding-warning { color: var(--terracotta); }
+.form-message { margin: 10px 0; padding: 10px 14px; border-radius: var(--radius); font-size: 12px; }
+.form-message-error { border-left: 2px solid var(--terracotta); background: var(--terracotta-soft); color: var(--ink); }
+.form-message-success { border-left: 2px solid var(--green); background: var(--green-soft); color: var(--ink); }
+.good { color: var(--green); }
+
+.back-link, .text-link, .allocation-detail-link {
+  display: inline-flex; align-items: center; min-height: 36px;
+  color: var(--green); font-size: 12px;
+}
+.back-link:hover, .text-link:hover, .allocation-detail-link:hover { text-decoration: underline; text-underline-offset: 4px; }
+.section-block { margin-top: 24px; }
+.section-label { margin: 0 0 10px; color: var(--muted); font-family: var(--mono); font-size: 10px; font-weight: 600; letter-spacing: .16em; text-transform: uppercase; }
+.page-intro-meta { margin: 4px 0 0; color: var(--muted); font-family: var(--mono); font-size: 10px; }
+.positive { color: var(--terracotta); }
+.negative { color: var(--green); }
+
+/* ---------- AI 今日整理 ---------- */
+.summary-lead { margin: 0 0 10px; font-family: var(--serif); font-size: 18px; line-height: 1.6; }
+.summary-note { margin: 0; color: var(--muted); font-size: 12px; }
+.summary-warning { color: var(--ochre); }
+.summary-details { margin-top: 14px; padding-top: 14px; border-top: .5px solid var(--line); font-size: 13px; color: var(--muted); }
+.summary-details summary { cursor: var(--cur-expand); color: var(--green); font-size: 12px; }
+.summary-details ul { margin: 10px 0 0; padding-left: 18px; }
+.summary-paragraphs p { margin: 8px 0 0; }
+.summary-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px; margin-top: 18px; padding-top: 16px; border-top: .5px solid var(--line); }
+.meta-cell span { display: block; margin-bottom: 3px; color: var(--muted); font-family: var(--mono); font-size: 9px; letter-spacing: .08em; text-transform: uppercase; }
+.meta-cell strong { font-size: 12px; font-weight: 500; }
+
+/* ---------- 我的投資 ---------- */
+.currency-setting { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11px; }
+.currency-setting select { padding: 6px 8px; border: .5px solid var(--line); border-radius: var(--radius); background: var(--canvas); }
+.portfolio-rate { display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 12px; color: var(--muted); font-family: var(--mono); font-size: 11px; }
+.portfolio-rate-warning { color: var(--ochre); }
+.metric-row { margin-bottom: 18px; }
+.metric-label { margin: 0 0 4px; color: var(--muted); font-size: 11px; }
+.metric {
+  margin: 0; font-family: var(--mono); font-size: 32px; font-weight: 450;
+  letter-spacing: -.02em; font-variant-numeric: tabular-nums;
+}
+.allocation-pie-svg { display: block; width: 100%; max-width: 220px; height: auto; margin: 4px auto 16px; }
+.allocation-pie-link:focus-visible .allocation-pie-segment { outline: 2px solid var(--green); }
+.allocation-pie-segment { transition: opacity .14s ease; }
+.allocation-pie-link:hover .allocation-pie-segment { opacity: .8; }
+.allocation-note { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-bottom: 14px; color: var(--muted); font-size: 11px; }
+.allocation-note span { display: inline-flex; align-items: center; gap: 6px; }
+.allocation-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
+.allocation-cash-dot { background: var(--ochre); }
+
+.portfolio-details { overflow: hidden; border-top: .5px solid var(--line); margin-top: 4px; }
+.holdings, .portfolio-details { display: block; }
+.holding {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 20px;
+  width: 100%; padding: 16px 4px; border-top: .5px solid var(--line);
+  background: transparent; text-align: left; font: inherit; color: inherit;
+}
+.holding:first-child, .portfolio-details > .holdings > .holding:first-child { border-top: 0; }
+.holding-clickable { transition: background .14s ease; cursor: var(--cur-expand); }
+.holding-clickable:hover { background: var(--green-soft); }
+.holding > div:first-child { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.holding strong { font-size: 13px; font-weight: 600; }
+.holding > div:first-child span { color: var(--muted); font-size: 11px; }
+.holding-value { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 3px; text-align: right; }
+.holding-value strong { font-family: var(--mono); font-size: 13px; font-weight: 500; }
+.holding-value span { color: var(--muted); font-family: var(--mono); font-size: 10px; }
+.cash-detail { cursor: default; }
+.portfolio-empty-copy, .transaction-empty-copy { margin: 16px 4px; color: var(--muted); font-size: 13px; }
+
+/* ---------- 個股明細 ---------- */
+.stock-detail { padding-top: 4px; }
+.stock-detail-title { margin: 4px 0 6px; font-size: 24px; }
+.detail-price-card { margin-top: 16px; padding: 20px 0; border-top: .5px solid var(--line); border-bottom: .5px solid var(--line); }
+.detail-price { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
+.detail-price strong { font-family: var(--mono); font-size: 30px; font-weight: 450; letter-spacing: -.02em; }
+.chart-caption { margin: 12px 0 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
+.detail-stats { overflow: hidden; border-top: .5px solid var(--line); }
+.detail-stat-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 4px; border-top: .5px solid var(--line); font-size: 12px; color: var(--muted); }
+.detail-stat-row:first-child { border-top: 0; }
+.detail-stat-row strong { color: var(--ink); font-family: var(--mono); font-weight: 500; font-size: 12px; }
+
+/* ---------- 表單共用（交易／現金股利／起始資產／需要留意） ---------- */
+.trade-form, .cash-dividend-form, .initial-portfolio-form {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 14px;
+  margin: 18px 0; padding: 20px; border: .5px solid var(--line); border-radius: var(--radius); background: var(--canvas);
+}
+.trade-field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); }
+.trade-field input, .trade-field select, .trade-field textarea {
+  padding: 9px 10px; border: .5px solid var(--line); border-radius: var(--radius);
+  background: var(--surface); color: var(--ink); font-size: 13px;
+}
+.trade-form-note { grid-column: 1 / -1; margin: 0; color: var(--muted); font-size: 11px; }
+.trade-form-actions, .note-form-actions { grid-column: 1 / -1; display: flex; gap: 10px; }
+.trade-submit, .journal-submit {
+  min-height: 40px; padding: 8px 16px; border: .5px solid var(--green); border-radius: var(--radius);
+  background: var(--green); color: var(--surface); font-size: 12px;
+}
+.trade-submit:disabled, .journal-submit:disabled { opacity: .5; }
+.journal-cancel-button, .transaction-edit-button {
+  min-height: 40px; padding: 8px 14px; border: .5px solid var(--line); border-radius: var(--radius);
+  background: var(--surface); color: var(--green); font-size: 12px;
+}
+.transaction-delete-button {
+  min-height: 36px; padding: 6px 12px; border: .5px solid var(--terracotta); border-radius: var(--radius);
+  background: transparent; color: var(--terracotta); font-size: 11px;
+}
+.initial-holdings-head { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; }
+.initial-holding-row { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)) auto; gap: 10px; align-items: end; }
+.initial-cash-fields { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 14px; }
+
+.initial-portfolio-summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  margin: 16px 0; padding: 14px 16px; border: .5px solid var(--line); border-radius: var(--radius); background: var(--green-soft);
+  font-size: 12px; color: var(--muted);
+}
+.initial-portfolio-summary strong { display: block; color: var(--ink); font-size: 13px; font-weight: 500; }
+
+/* ---------- 交易紀錄 / 現金股利列表 ---------- */
+.transaction-list, .cash-dividend-list { margin-top: 4px; }
+.transaction-filter { display: flex; gap: 8px; margin-bottom: 16px; }
+.transaction-filter button {
+  min-height: 36px; padding: 6px 12px; border: .5px solid var(--line); border-radius: 999px;
+  color: var(--muted); font-size: 11px;
+}
+.transaction-filter-active { border-color: var(--green); color: var(--ink); background: var(--green-soft); }
+.transaction-row { padding: 14px 4px; border-top: .5px solid var(--line); }
+.transaction-row:first-child { border-top: 0; }
+.transaction-row-voided { opacity: .55; }
+.transaction-copy { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; font-size: 12px; }
+.transaction-status { color: var(--muted); font-family: var(--mono); font-size: 10px; }
+.transaction-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+.transaction-danger-zone { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.transaction-history { margin-top: 10px; font-size: 11px; color: var(--muted); }
+.transaction-history-list { margin: 6px 0 0; padding-left: 16px; }
+.transaction-history-item { margin-top: 4px; }
+
+.cash-dividend-module { margin-top: 26px; padding-top: 22px; border-top: .5px solid var(--line); }
+.cash-dividend-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 8px; }
+.cash-dividend-head h3 { font-size: 15px; }
+.cash-dividend-head p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+
+/* ---------- 投資筆記 ---------- */
+.journal-intro { margin: 0 0 16px; color: var(--muted); font-size: 13px; }
+.journal-form { display: grid; grid-template-columns: 140px 1fr; gap: 14px; margin-bottom: 20px; padding: 18px; border: .5px solid var(--line); border-radius: var(--radius); background: var(--canvas); }
+.journal-field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); }
+.journal-field input, .journal-field textarea { padding: 9px 10px; border: .5px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--ink); resize: vertical; }
+.journal-content-field { grid-column: 1 / -1; }
+.journal-list { display: flex; flex-direction: column; }
+.journal-entry { padding: 18px 0; border-top: .5px solid var(--line); }
+.journal-entry:first-child { border-top: 0; }
+.journal-entry-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; color: var(--muted); font-family: var(--mono); font-size: 10px; margin-bottom: 8px; }
+.journal-entry > p { margin: 0; font-family: var(--serif); font-size: 14px; line-height: 1.9; }
+.journal-ai-summary { margin-top: 12px; padding: 12px 14px; border-left: 2px solid var(--green); background: var(--green-soft); border-radius: var(--radius); }
+.journal-ai-summary span { display: block; margin-bottom: 4px; color: var(--muted); font-family: var(--mono); font-size: 9px; letter-spacing: .08em; text-transform: uppercase; }
+.journal-ai-summary p { margin: 0; font-size: 12px; }
+.journal-entry-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 12px; }
+.journal-entry-tools { display: flex; gap: 8px; }
+.journal-edit-button { min-height: 36px; padding: 6px 12px; border: .5px solid var(--line); border-radius: var(--radius); color: var(--green); font-size: 11px; }
+.journal-danger-zone { display: flex; align-items: center; gap: 8px; color: var(--muted); font-family: var(--mono); font-size: 9px; letter-spacing: .06em; text-transform: uppercase; }
+.journal-delete-button { min-height: 36px; padding: 6px 12px; border: .5px solid var(--terracotta); border-radius: var(--radius); color: var(--terracotta); font-size: 11px; }
+
+/* ---------- 版面編輯（調整版面） ---------- */
+.has-dragging [data-module-key]:not(.module-dragging) { cursor: grab; }
+
+/* ---------- 動畫友善 ---------- */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
+}
+
+/* ---------- footer ---------- */
+.footer { display: flex; flex-direction: column; gap: 4px; margin-top: 48px; padding-top: 20px; border-top: .5px solid var(--line); color: var(--muted); font-size: 10px; }
+
+/* ---------- RWD ---------- */
+@media (max-width: 720px) {
+  .header-inner { flex-direction: column; align-items: flex-start; gap: 8px; padding-top: 12px; padding-bottom: 8px; }
+  .primary-nav { justify-content: flex-start; width: 100%; }
+  .content { width: min(100% - 32px, 700px); padding-top: 24px; }
+  .page-head { flex-direction: column; }
+  .head-meta { align-items: flex-start; text-align: left; }
+  .module, .ui-card { padding: 18px; }
+  .metric { font-size: 26px; }
+  .holding { flex-direction: column; align-items: flex-start; gap: 8px; }
+  .holding-value { align-items: flex-start; text-align: left; }
+  .journal-form { grid-template-columns: 1fr; }
+}
 </style>

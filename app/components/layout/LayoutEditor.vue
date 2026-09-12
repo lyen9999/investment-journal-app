@@ -166,8 +166,8 @@ function deleteCurrent(): void {
           <button type="submit" :disabled="loading || saving || !newName.trim()">保存</button>
         </div>
       </form>
-      <button type="button" class="layout-secondary-button" :disabled="loading || saving" @click="duplicateCurrent">複製目前版面</button>
-      <button v-if="dirty && selectedLayout?.kind === 'saved'" type="button" class="layout-secondary-button" :disabled="loading || saving" @click="emit('saveCurrent', selectedLayout.name)">保存目前調整</button>
+      <button type="button" class="layout-secondary-button cur-add" :disabled="loading || saving" @click="duplicateCurrent">複製目前版面</button>
+      <button v-if="dirty && selectedLayout?.kind === 'saved'" type="button" class="layout-secondary-button cur-edit" :disabled="loading || saving" @click="emit('saveCurrent', selectedLayout.name)">保存目前調整</button>
     </div>
 
     <div v-if="selectedLayout?.kind === 'saved'" class="layout-saved-actions">
@@ -215,6 +215,10 @@ function deleteCurrent(): void {
 .layout-preset-button:hover, .layout-preset-button:focus-visible, .layout-secondary-button:hover, .layout-secondary-button:focus-visible, .layout-save-form button:hover, .layout-rename-form button:hover { border-color: var(--green); background: var(--green-soft); color: var(--green); }
 .layout-preset-active { border-color: var(--green); background: var(--green-soft); }
 .layout-preset-button:disabled, .layout-secondary-button:disabled, .layout-save-form button:disabled, .layout-rename-form button:disabled, .layout-danger-zone button:disabled { cursor: not-allowed; opacity: .55; }
+.layout-save-form button:not(:disabled) { cursor: var(--cur-add, pointer); }
+.layout-rename-form button:not(:disabled) { cursor: var(--cur-edit, pointer); }
+.layout-secondary-button.cur-add:not(:disabled) { cursor: var(--cur-add, pointer); }
+.layout-secondary-button.cur-edit:not(:disabled) { cursor: var(--cur-edit, pointer); }
 .layout-module-fieldset { min-width: 0; margin: 18px 0 0; padding: 12px; border: 1px solid var(--line-light); border-radius: 7px; }
 .layout-module-fieldset legend { padding: 0 5px; color: var(--foreground, var(--ink)); font-size: 12px; font-weight: 650; }
 .layout-module-list { display: grid; gap: 7px; margin-top: 10px; }
@@ -240,7 +244,7 @@ function deleteCurrent(): void {
 .layout-saved-actions { align-items: flex-end; margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--line-light); }
 .layout-danger-zone { display: inline-flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px solid #d4a99b; border-radius: 6px; background: #fbf0ec; }
 .layout-danger-zone span { color: var(--accent-coral); font-family: var(--mono); font-size: 9px; font-weight: 700; letter-spacing: .06em; }
-.layout-danger-zone button { min-height: 32px; border-color: var(--accent-coral); color: var(--accent-coral); }
+.layout-danger-zone button { min-height: 32px; border-color: var(--accent-coral); color: var(--accent-coral); cursor: var(--cur-delete, pointer); }
 .layout-danger-zone button:hover, .layout-danger-zone button:focus-visible { background: var(--terracotta-soft); }
 .layout-footer-actions { align-items: center; margin-top: 14px; }
 .layout-dirty-note { color: var(--accent-coral); font-size: 10px; }

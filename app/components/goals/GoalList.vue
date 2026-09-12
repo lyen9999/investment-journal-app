@@ -155,6 +155,7 @@ function progressPercent(goal: Goal): number {
   background: transparent;
   text-decoration: underline;
   text-underline-offset: 3px;
+  cursor: var(--cur-edit, pointer);
 }
 
 .goal-danger-zone {
@@ -170,6 +171,7 @@ function progressPercent(goal: Goal): number {
   background: transparent;
   text-decoration: underline;
   text-underline-offset: 3px;
+  cursor: var(--cur-delete, pointer);
 }
 
 .goal-edit-button:focus-visible,
