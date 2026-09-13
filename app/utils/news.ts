@@ -1,10 +1,52 @@
-import { holdingKey, type PortfolioState } from './portfolio.ts'
+import { holdingKey, type Market, type PortfolioState } from './portfolio.ts'
 
-/** Extra search/match terms for holdings whose ticker alone is a weak news search term. */
+/** Minimal shape needed from a watch condition to fold it into the news search — avoids a hard
+ * dependency on the full WatchCondition type here. */
+export interface NewsWatchSymbol {
+  market: Market
+  symbol: string
+}
+
+/**
+ * Extra search/match terms for holdings whose ticker alone is a weak news search term (a bare "2317"
+ * or "AAPL" rarely appears in a headline the way the company/中文簡稱 does). Starter set covers
+ * commonly-held/watched TW large caps + popular ETFs and US large caps + popular ETFs; a symbol not
+ * listed here just falls back to searching its raw ticker (see newsHoldingTermGroups), so add more
+ * entries as needed rather than treating this as exhaustive.
+ */
 export const NEWS_TERMS_BY_HOLDING: Record<string, string[]> = {
-  'TW:0050': ['0050', '元大台灣50', '台灣50'],
+  // -- TW: 權值股 --
   'TW:2330': ['2330', '台積電', 'TSMC'],
+  'TW:2317': ['2317', '鴻海', 'Foxconn', 'Hon Hai'],
+  'TW:2454': ['2454', '聯發科', 'MediaTek'],
+  'TW:2308': ['2308', '台達電', 'Delta Electronics'],
+  'TW:2382': ['2382', '廣達', 'Quanta Computer'],
+  'TW:2303': ['2303', '聯電', 'UMC'],
+  'TW:3008': ['3008', '大立光', 'Largan'],
+  'TW:2412': ['2412', '中華電', 'Chunghwa Telecom'],
+  'TW:2603': ['2603', '長榮', 'Evergreen Marine'],
+  'TW:1301': ['1301', '台塑', 'Formosa Plastics'],
+  'TW:2881': ['2881', '富邦金', 'Fubon Financial'],
+  'TW:2882': ['2882', '國泰金', 'Cathay Financial'],
+  'TW:2891': ['2891', '中信金', 'CTBC Financial'],
+  // -- TW: 熱門 ETF --
+  'TW:0050': ['0050', '元大台灣50', '台灣50'],
+  'TW:0056': ['0056', '元大高股息'],
+  'TW:00878': ['00878', '國泰永續高股息'],
+  'TW:00919': ['00919', '群益台灣精選高息'],
+  // -- US: 大型股 --
+  'US:AAPL': ['AAPL', 'Apple'],
+  'US:MSFT': ['MSFT', 'Microsoft'],
+  'US:NVDA': ['NVDA', 'Nvidia'],
+  'US:GOOGL': ['GOOGL', 'Alphabet', 'Google'],
+  'US:AMZN': ['AMZN', 'Amazon'],
+  'US:META': ['META', 'Meta Platforms', 'Facebook'],
+  'US:TSLA': ['TSLA', 'Tesla'],
+  // -- US: 熱門 ETF --
   'US:VOO': ['VOO', 'Vanguard S&P 500', 'S&P 500'],
+  'US:SPY': ['SPY', 'S&P 500 ETF'],
+  'US:QQQ': ['QQQ', 'Nasdaq 100'],
+  'US:VTI': ['VTI', 'Vanguard Total Stock Market'],
 }
 
 export interface RawNewsArticle {
@@ -36,24 +78,30 @@ function quoteNewsTerm(value: string): string {
 }
 
 /**
- * Builds one term group per distinct holding, deduped by market+symbol, capped to the first 8 holdings.
- * `holdingNames` is the app's display-name map (e.g. { 'TW:2330': '台積電' }) so the "與哪個持股相關"
- * badge matches the name shown everywhere else, instead of inventing a second label for the same holding.
+ * Builds one term group per distinct symbol — current holdings plus anything on the watch list
+ * (`watchedSymbols`, e.g. WatchCondition rows the user set up for a stock they don't hold yet) —
+ * deduped by market+symbol, capped to the first 8. `holdingNames` is the app's display-name map
+ * (e.g. { 'TW:2330': '台積電' }) so the "與哪個持股相關" badge matches the name shown everywhere
+ * else, instead of inventing a second label for the same holding.
  */
-export function newsHoldingTermGroups(state: PortfolioState, holdingNames: Record<string, string> = {}): HoldingNewsTerms[] {
+export function newsHoldingTermGroups(
+  state: PortfolioState,
+  holdingNames: Record<string, string> = {},
+  watchedSymbols: NewsWatchSymbol[] = [],
+): HoldingNewsTerms[] {
   return [...new Map(
-    state.holdings.slice(0, 8).map((holding) => {
+    [...state.holdings, ...watchedSymbols].map((holding) => {
       const key = holdingKey(holding.market, holding.symbol)
       const terms = NEWS_TERMS_BY_HOLDING[key] ?? [holding.symbol]
       const name = holdingNames[key]
       const label = !name || name === holding.symbol ? holding.symbol : `${name} (${holding.symbol})`
       return [key, { key, label, terms }] as const
     }),
-  ).values()]
+  ).values()].slice(0, 8)
 }
 
-export function newsQueryForPortfolio(state: PortfolioState): string {
-  const groups = newsHoldingTermGroups(state)
+export function newsQueryForPortfolio(state: PortfolioState, watchedSymbols: NewsWatchSymbol[] = []): string {
+  const groups = newsHoldingTermGroups(state, {}, watchedSymbols)
     .map((group) => group.terms.map(quoteNewsTerm).filter(Boolean))
     .filter((terms) => terms.length > 0)
     .map((terms) => `(${terms.join(' OR ')})`)
@@ -153,16 +201,18 @@ export function dedupeAndGroupArticles<T extends RawNewsArticle>(articles: T[]):
 }
 
 /**
- * Full pipeline for the news module: keep only articles that truly mention a held position (skipped
- * when the portfolio is empty, since the fallback query is generic market news, not holding-specific),
- * tag each survivor with the holdings it matched, then merge duplicates/same-event coverage.
+ * Full pipeline for the news module: keep only articles that truly mention a held position or a
+ * watched symbol (skipped when there's neither, since the fallback query is generic market news,
+ * not symbol-specific), tag each survivor with what it matched, then merge duplicates/same-event
+ * coverage.
  */
 export function processNewsArticles<T extends RawNewsArticle>(
   articles: T[],
   state: PortfolioState,
   holdingNames: Record<string, string> = {},
+  watchedSymbols: NewsWatchSymbol[] = [],
 ): ProcessedNewsArticle[] {
-  const holdingTerms = newsHoldingTermGroups(state, holdingNames)
+  const holdingTerms = newsHoldingTermGroups(state, holdingNames, watchedSymbols)
 
   const relevant = holdingTerms.length === 0
     ? articles.map((article) => ({ article, matchedHoldingLabels: [] as string[] }))
@@ -179,4 +229,16 @@ export function processNewsArticles<T extends RawNewsArticle>(
     relatedCount,
     relatedSources,
   }))
+}
+
+/**
+ * Turns the /api/news failure's HTTP status into a message that actually distinguishes "not
+ * configured" from "temporarily down / quota used up" — a single generic message for every failure
+ * mode (the previous behavior) left no way to tell a NewsAPI outage from a spent daily quota from a
+ * missing API key, all of which look identical to a user as "沒有新聞出現".
+ */
+export function newsFetchErrorMessage(statusCode: number | undefined): string {
+  if (statusCode === 503) return '尚未設定新聞來源 API 金鑰，請確認伺服器環境變數設定。'
+  if (statusCode === 400) return '新聞搜尋條件目前無效，請確認持股與留意清單設定。'
+  return '新聞來源目前抓不到，可能是每日額度已用完或暫時無法連線，請晚點再試。'
 }
