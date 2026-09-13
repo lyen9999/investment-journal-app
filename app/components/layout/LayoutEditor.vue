@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, shallowRef, watch } from 'vue'
-import type { LayoutModuleKey, LayoutPreset, LayoutConfig, LayoutWidth, SavedLayout } from '../../utils/layouts'
+import { maxVisibleModules, type LayoutModuleKey, type LayoutPreset, type LayoutConfig, type LayoutWidth, type SavedLayout } from '../../utils/layouts'
 
 type LayoutOption = LayoutPreset | SavedLayout
 
@@ -59,6 +59,17 @@ function handleLayoutSelect(event: Event): void {
 function handleVisibilityChange(key: LayoutModuleKey, event: Event): void {
   const input = event.target as HTMLInputElement
   emit('toggle', key, input.checked)
+}
+
+/**
+ * A checkbox for a module that's currently hidden gets disabled once `visible` is already at the
+ * cap — otherwise the browser flips its native `checked` state on click regardless of what the app
+ * does afterwards, and Vue's `:checked` binding won't force it back off when the bound value comes
+ * out unchanged (false before and after), leaving a checkbox that looks ticked for a module that
+ * never actually appears on the page.
+ */
+function isVisibilityLocked(key: LayoutModuleKey): boolean {
+  return !props.config.visible.includes(key) && props.config.visible.length >= maxVisibleModules
 }
 
 function handleWidthChange(key: LayoutModuleKey, event: Event): void {
@@ -131,11 +142,21 @@ function deleteCurrent(): void {
 
     <fieldset class="layout-module-fieldset" :disabled="loading || saving">
       <legend>顯示與順序</legend>
-      <p class="layout-module-note">已顯示 {{ config.visible.length }}／6 個區塊；用上移／下移按鈕也能完成鍵盤操作。</p>
+      <p class="layout-module-note">
+        已顯示 {{ config.visible.length }}／{{ maxVisibleModules }} 個區塊；用上移／下移按鈕也能完成鍵盤操作。
+        <template v-if="config.visible.length >= maxVisibleModules">已達上限，剩下的項目要先取消勾選其他項目才能再勾選。</template>
+      </p>
       <div class="layout-module-list">
         <div v-for="(key, index) in config.order" :key="key" class="layout-module-row" :data-visible="config.visible.includes(key) || undefined">
           <div class="layout-module-main">
-            <input :id="`layout-visible-${key}`" type="checkbox" :checked="config.visible.includes(key)" @change="handleVisibilityChange(key, $event)">
+            <input
+              :id="`layout-visible-${key}`"
+              type="checkbox"
+              :checked="config.visible.includes(key)"
+              :disabled="isVisibilityLocked(key)"
+              :title="isVisibilityLocked(key) ? '已達顯示上限，請先取消勾選其他項目' : undefined"
+              @change="handleVisibilityChange(key, $event)"
+            >
             <label :for="`layout-visible-${key}`">
               <strong>{{ moduleMeta[key].label }}</strong>
               <span>{{ moduleMeta[key].description }}</span>
@@ -212,8 +233,13 @@ function deleteCurrent(): void {
 .layout-preset-button { display: grid; gap: 4px; text-align: left; }
 .layout-preset-button strong { font-size: 12px; }
 .layout-preset-button span { color: var(--muted); font-size: 10px; line-height: 1.45; }
-.layout-preset-button:hover, .layout-preset-button:focus-visible, .layout-secondary-button:hover, .layout-secondary-button:focus-visible, .layout-save-form button:hover, .layout-rename-form button:hover { border-color: var(--green); background: var(--green-soft); color: var(--green); }
+.layout-secondary-button:hover, .layout-secondary-button:focus-visible, .layout-save-form button:hover, .layout-rename-form button:hover { border-color: var(--green); background: var(--green-soft); color: var(--green); }
+/* 這排卡片可能同時存在「滑鼠停留／鍵盤聚焦」跟「真正已選取」兩種狀態，
+   兩者視覺一定要分得開，不然使用者會看不出目前實際套用的是哪一個版面。
+   停留／聚焦只給邊框提示；已選取才會有底色跟粗體綠字。 */
+.layout-preset-button:hover, .layout-preset-button:focus-visible { border-color: var(--green); }
 .layout-preset-active { border-color: var(--green); background: var(--green-soft); }
+.layout-preset-active strong { color: var(--green); }
 .layout-preset-button:disabled, .layout-secondary-button:disabled, .layout-save-form button:disabled, .layout-rename-form button:disabled, .layout-danger-zone button:disabled { cursor: not-allowed; opacity: .55; }
 .layout-save-form button:not(:disabled) { cursor: var(--cur-add, pointer); }
 .layout-rename-form button:not(:disabled) { cursor: var(--cur-edit, pointer); }

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import {
   dedupeAndGroupArticles,
   matchHoldingsForArticle,
+  newsFetchErrorMessage,
   newsHoldingTermGroups,
   newsQueryForPortfolio,
   processNewsArticles,
@@ -87,5 +88,29 @@ const emptyPortfolio: PortfolioState = { holdings: [], cash: { TWD: 0, USD: 0 } 
 assert.match(newsQueryForPortfolio(emptyPortfolio), /ETF/)
 const genericFeed = [article({ url: 'https://d.com/2', title: '不相關的新聞：某地舉辦花卉展' })]
 assert.equal(processNewsArticles(genericFeed, emptyPortfolio).length, 1)
+
+// -- watched symbols (not held) still drive the search query and the relevance filter --
+const watchedSymbols = [{ market: 'TW' as const, symbol: '0050' }]
+assert.equal(newsHoldingTermGroups(emptyPortfolio, {}, watchedSymbols).length, 1)
+assert.doesNotMatch(newsQueryForPortfolio(emptyPortfolio, watchedSymbols), /ETF" OR "美股" OR "台股"/, '有留意標的時不應退回泛用查詢')
+
+const watchedFeed: RawNewsArticle[] = [
+  article({ url: 'https://e.com/1', title: '0050 成分股調整，追蹤資金大幅流入' }),
+  article({ url: 'https://d.com/3', title: '不相關的新聞：某地舉辦花卉展' }),
+]
+const watchedProcessed = processNewsArticles(watchedFeed, emptyPortfolio, {}, watchedSymbols)
+assert.equal(watchedProcessed.length, 1, '未持有但有留意的標的應被視為相關')
+assert.deepEqual(watchedProcessed[0]!.matchedHoldingLabels, ['0050'])
+
+// -- a watched symbol that's also held is deduped, not double-counted --
+const heldAndWatched = newsHoldingTermGroups(portfolio, holdingNames, [{ market: 'TW', symbol: '2330' }])
+assert.equal(heldAndWatched.length, 2, '同一標的同時持有與留意時只應出現一次')
+
+// -- fetch error messages actually differ by cause, instead of one generic message for everything --
+assert.match(newsFetchErrorMessage(503), /金鑰/)
+assert.match(newsFetchErrorMessage(400), /搜尋條件/)
+assert.match(newsFetchErrorMessage(502), /額度|連線/)
+assert.match(newsFetchErrorMessage(undefined), /額度|連線/)
+assert.notEqual(newsFetchErrorMessage(503), newsFetchErrorMessage(502))
 
 console.log('check:news passed')

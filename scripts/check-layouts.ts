@@ -25,6 +25,15 @@ const shown = setLayoutVisibility(hidden, 'goals', true)
 assert.equal(shown.visible.includes('goals'), true)
 assert.equal(setLayoutVisibility({ ...base, visible: ['summary'] }, 'summary', false).visible.length, 1)
 
+// Turning a 7th module on while 6 are already visible must be a no-op (not silently truncate a
+// different, already-visible module) — the caller (handleLayoutToggle in app.vue) relies on this to
+// detect "at cap" and surface a message instead of letting the checkbox flip back with no explanation.
+const atCap = { ...base, visible: base.order.slice(0, 6) }
+const hiddenKey = base.order.find((key) => !atCap.visible.includes(key))!
+const stillAtCap = setLayoutVisibility(atCap, hiddenKey, true)
+assert.equal(stillAtCap.visible.includes(hiddenKey), false)
+assert.deepEqual(stillAtCap.visible, atCap.visible)
+
 const narrow = setLayoutWidth(base, 'portfolio', 'half')
 assert.equal(narrow.widths.portfolio, 'half')
 

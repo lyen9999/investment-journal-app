@@ -163,6 +163,8 @@ export interface PortfolioSummaryOptions {
   usdToTwd: number
 }
 
+export type PortfolioReturnOptions = Omit<PortfolioSummaryOptions, 'prices'>
+
 export interface CalculatedHolding extends Holding {
   currentPrice: number
   marketValue: number
@@ -599,6 +601,194 @@ export function assertCorporateEventAtOrAfterBaseline(
 ): void {
   if (isBeforeBaseline(effectiveAt, baselineAt)) {
     throw new Error('企業事件生效日早於投資組合起算時間，請改用觀察筆記。')
+  }
+}
+
+export interface CashFlow {
+  date: string
+  amount: number
+}
+
+export interface InvestmentReturnReport {
+  xirr: number | null
+  cashFlows: CashFlow[]
+  investedCost: number
+  proceeds: number
+  dividendIncome: number
+  currentValue: number
+  displayCurrency: Currency
+}
+
+const XIRR_MAX_ITERATIONS = 100
+const XIRR_TOLERANCE = 1e-7
+const XIRR_DAY_MS = 24 * 60 * 60 * 1000
+const XIRR_MIN_RATE = -0.999999
+
+/**
+ * Solves for the annualized rate of return (money-weighted) implied by a
+ * series of dated cash flows, using Excel/Google Sheets' XIRR convention:
+ * sum(amount_i / (1+r)^(days_i/365)) = 0. Falls back to bisection when
+ * Newton-Raphson fails to converge. Returns null when a solution can't be
+ * found (fewer than two flows, or flows that never change sign).
+ */
+export function calculateXirr(cashFlows: CashFlow[]): number | null {
+  const flows = cashFlows
+    .map((flow) => ({ time: Date.parse(flow.date), amount: flow.amount }))
+    .filter((flow) => Number.isFinite(flow.time) && Number.isFinite(flow.amount) && flow.amount !== 0)
+    .sort((a, b) => a.time - b.time)
+
+  if (flows.length < 2) return null
+  const hasPositive = flows.some((flow) => flow.amount > 0)
+  const hasNegative = flows.some((flow) => flow.amount < 0)
+  if (!hasPositive || !hasNegative) return null
+
+  const t0 = flows[0]!.time
+  const years = flows.map((flow) => (flow.time - t0) / (365 * XIRR_DAY_MS))
+
+  const npv = (rate: number): number =>
+    flows.reduce((sum, flow, index) => sum + flow.amount / Math.pow(1 + rate, years[index]!), 0)
+
+  const npvDerivative = (rate: number): number =>
+    flows.reduce((sum, flow, index) => {
+      const year = years[index]!
+      if (year === 0) return sum
+      return sum - (year * flow.amount) / Math.pow(1 + rate, year + 1)
+    }, 0)
+
+  let rate = 0.1
+  for (let i = 0; i < XIRR_MAX_ITERATIONS; i += 1) {
+    const value = npv(rate)
+    if (!Number.isFinite(value)) break
+    if (Math.abs(value) < XIRR_TOLERANCE) return rate
+
+    const derivative = npvDerivative(rate)
+    if (!Number.isFinite(derivative) || derivative === 0) break
+
+    const nextRate = rate - value / derivative
+    if (!Number.isFinite(nextRate) || nextRate <= XIRR_MIN_RATE) break
+    if (Math.abs(nextRate - rate) < XIRR_TOLERANCE) return nextRate
+    rate = nextRate
+  }
+
+  return bisectXirr(npv)
+}
+
+function bisectXirr(npv: (rate: number) => number): number | null {
+  let low = XIRR_MIN_RATE
+  let high = 10
+  let npvLow = npv(low)
+  let npvHigh = npv(high)
+
+  let expansions = 0
+  while (Number.isFinite(npvHigh) && npvLow * npvHigh > 0 && expansions < 50) {
+    high *= 2
+    npvHigh = npv(high)
+    expansions += 1
+  }
+  if (!Number.isFinite(npvLow) || !Number.isFinite(npvHigh) || npvLow * npvHigh > 0) return null
+
+  for (let i = 0; i < 200; i += 1) {
+    const mid = (low + high) / 2
+    const npvMid = npv(mid)
+    if (!Number.isFinite(npvMid)) return null
+    if (Math.abs(npvMid) < XIRR_TOLERANCE) return mid
+
+    if ((npvLow < 0) === (npvMid < 0)) {
+      low = mid
+      npvLow = npvMid
+    } else {
+      high = mid
+      npvHigh = npvMid
+    }
+  }
+  return (low + high) / 2
+}
+
+/**
+ * Builds the money-weighted cash flows for invested capital (buys, sells,
+ * cash dividends, and ex-dividend cash from corporate events) and solves
+ * their XIRR — the annualized return on the money actually put into
+ * holdings. Idle cash sitting in the account is intentionally excluded, so
+ * this measures investment performance rather than whole-account return.
+ */
+export function calculateInvestmentReturn(
+  initialPortfolio: PortfolioState,
+  transactions: TransactionRecord[],
+  cashDividends: CashDividend[],
+  corporateEvents: CorporateEvent[],
+  baselineAt: string | null | undefined,
+  currentStockValue: number,
+  asOfDate: string,
+  options: PortfolioReturnOptions,
+): InvestmentReturnReport {
+  const cashFlows: CashFlow[] = []
+  let investedCost = 0
+  let proceeds = 0
+  let dividendIncome = 0
+
+  if (baselineAt) {
+    const initialCost = initialPortfolio.holdings.reduce(
+      (total, holding) => total + convertAmount(
+        holding.quantity * holding.averageCost,
+        holding.currency,
+        options.displayCurrency,
+        options.usdToTwd,
+      ),
+      0,
+    )
+    if (initialCost > 0) {
+      cashFlows.push({ date: baselineAt, amount: -initialCost })
+      investedCost += initialCost
+    }
+  }
+
+  for (const item of orderedLedgerEvents(transactions, cashDividends, corporateEvents, baselineAt)) {
+    if (item.kind === 'trade') {
+      const trade = item.event
+      const fee = nonNegativeTradeCost(trade.fee, '手續費')
+      const tax = nonNegativeTradeCost(trade.tax, '交易稅')
+      const gross = trade.quantity * trade.price
+
+      if (trade.side === 'buy') {
+        const amount = convertAmount(gross + fee + tax, trade.currency, options.displayCurrency, options.usdToTwd)
+        cashFlows.push({ date: trade.occurredAt, amount: -amount })
+        investedCost += amount
+      } else {
+        const amount = convertAmount(gross - fee - tax, trade.currency, options.displayCurrency, options.usdToTwd)
+        cashFlows.push({ date: trade.occurredAt, amount })
+        proceeds += amount
+      }
+      continue
+    }
+
+    if (item.kind === 'cash_dividend') {
+      const dividend = item.event
+      const amount = convertAmount(dividend.amount, dividend.currency, options.displayCurrency, options.usdToTwd)
+      cashFlows.push({ date: dividend.occurredAt, amount })
+      dividendIncome += amount
+      continue
+    }
+
+    const event = item.event
+    if (event.cashAmount > 0) {
+      const amount = convertAmount(event.cashAmount, event.currency, options.displayCurrency, options.usdToTwd)
+      cashFlows.push({ date: event.effectiveAt, amount })
+      dividendIncome += amount
+    }
+  }
+
+  if (currentStockValue > 0) {
+    cashFlows.push({ date: asOfDate, amount: currentStockValue })
+  }
+
+  return {
+    xirr: calculateXirr(cashFlows),
+    cashFlows,
+    investedCost,
+    proceeds,
+    dividendIncome,
+    currentValue: currentStockValue,
+    displayCurrency: options.displayCurrency,
   }
 }
 

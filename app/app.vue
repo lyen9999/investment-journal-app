@@ -7,6 +7,7 @@ import AiConclusionTrace from './components/ai/AiConclusionTrace.vue'
 import DataExportPanel from './components/account/DataExportPanel.vue'
 import DataImportPanel from './components/account/DataImportPanel.vue'
 import QuoteSourcePreferences from './components/account/QuoteSourcePreferences.vue'
+import ThemePreferences from './components/account/ThemePreferences.vue'
 import AdminPanel from './components/admin/AdminPanel.vue'
 import GoalForm from './components/goals/GoalForm.vue'
 import GoalList from './components/goals/GoalList.vue'
@@ -20,6 +21,7 @@ import CashDividendForm from './components/transactions/CashDividendForm.vue'
 import CashDividendList from './components/transactions/CashDividendList.vue'
 import CorporateEventForm from './components/transactions/CorporateEventForm.vue'
 import CorporateEventList from './components/transactions/CorporateEventList.vue'
+import AnnualizedReturnSummary from './components/transactions/AnnualizedReturnSummary.vue'
 import RealizedPnlSummary from './components/transactions/RealizedPnlSummary.vue'
 import TradeForm from './components/transactions/TradeForm.vue'
 import TransactionList from './components/transactions/TransactionList.vue'
@@ -34,6 +36,7 @@ import UiCard from './components/ui/Card.vue'
 import {
   assertCorporateEventAtOrAfterBaseline,
   assertTradeAtOrAfterBaseline,
+  calculateInvestmentReturn,
   calculatePortfolioSummary,
   calculateRealizedPnl,
   dateInTaipei,
@@ -45,7 +48,7 @@ import {
   validateInitialDate,
 } from './utils/portfolio'
 import { useInvestmentSupabase } from './utils/supabase'
-import { newsQueryForPortfolio, processNewsArticles } from './utils/news'
+import { newsFetchErrorMessage, newsQueryForPortfolio, processNewsArticles } from './utils/news'
 import { normalizeGoalDraft, parseGoalRow } from './utils/goals'
 import {
   buildAssetSnapshotDetails,
@@ -79,13 +82,21 @@ import {
   type QuoteSourceKey,
   type QuoteSourcePreferences as QuoteSourcePreferenceState,
 } from './utils/quote-sources'
+import {
+  createDefaultThemePreference,
+  isThemePreference,
+  normalizeThemePreference,
+  type ThemePreference,
+} from './utils/theme-preferences'
 import { useMarketBackground } from './composables/useMarketBackground'
 import { useStockDetail } from './composables/useStockDetail'
+import { useCloudPreference, useSyncStatus, type CloudPreferenceHandlers } from './composables/useCloudPreference'
 import {
   cloneLayoutConfig,
   createDefaultLayouts,
   layoutStorageKey,
   legacyLayoutStorageKey,
+  maxVisibleModules,
   moveLayoutModule,
   normalizeLayoutName,
   normalizeLayoutConfig,
@@ -459,6 +470,8 @@ const currentUser = shallowRef<User | null>(null)
 const accountProfile = shallowRef<AccountSummary | null>(null)
 const accountLoading = shallowRef(false)
 const isAdmin = computed(() => accountProfile.value?.role === 'admin' && accountProfile.value.status === 'active')
+const isAccountActive = computed(() => Boolean(currentUser.value && accountProfile.value?.status === 'active'))
+const accountInitial = computed(() => currentUser.value?.email?.trim()?.charAt(0)?.toUpperCase() || '?')
 const portfolioId = shallowRef<string | null>(null)
 const authLoading = shallowRef(true)
 const authError = shallowRef('')
@@ -470,18 +483,24 @@ const quoteDataDates = shallowRef<Record<string, string>>({})
 const quoteSources = shallowRef<Record<string, string>>({})
 const quoteSourceKeys = shallowRef<Record<string, QuoteSourceKey>>({})
 const quoteStatuses = shallowRef<Record<string, 'available' | 'unavailable'>>({})
-const quoteSourcePreferences = shallowRef<QuoteSourcePreferenceState>(createDefaultQuoteSourcePreferences())
-const quoteSourcePreferenceLoading = shallowRef(false)
-const quoteSourcePreferenceSaving = shallowRef(false)
-const quoteSourcePreferencePersistence = shallowRef<'local' | 'cloud'>('local')
-const quoteSourcePreferenceMessage = shallowRef('')
-const quoteSourcePreferenceError = shallowRef('')
-const aiPreferences = shallowRef<AiPreferenceState>(createDefaultAiPreferences())
-const aiPreferenceLoading = shallowRef(false)
-const aiPreferenceSaving = shallowRef(false)
-const aiPreferencePersistence = shallowRef<'local' | 'cloud'>('local')
-const aiPreferenceMessage = shallowRef('')
-const aiPreferenceError = shallowRef('')
+const quoteSourcePreferenceState = useCloudPreference<QuoteSourcePreferenceState>(createDefaultQuoteSourcePreferences)
+const {
+  value: quoteSourcePreferences,
+  loading: quoteSourcePreferenceLoading,
+  saving: quoteSourcePreferenceSaving,
+  persistence: quoteSourcePreferencePersistence,
+  message: quoteSourcePreferenceMessage,
+  error: quoteSourcePreferenceError,
+} = quoteSourcePreferenceState
+const aiPreferenceState = useCloudPreference<AiPreferenceState>(createDefaultAiPreferences)
+const {
+  value: aiPreferences,
+  loading: aiPreferenceLoading,
+  saving: aiPreferenceSaving,
+  persistence: aiPreferencePersistence,
+  message: aiPreferenceMessage,
+  error: aiPreferenceError,
+} = aiPreferenceState
 const displayCurrency = shallowRef<Currency>('TWD')
 const savedDisplayCurrency = shallowRef<Currency>('TWD')
 const exchangeRate = shallowRef<ExchangeRateData | null>(null)
@@ -570,7 +589,6 @@ const legacyJournalEntrySelect = 'id, entry_date, content, ai_summary, created_a
 
 type ModuleKey = LayoutModuleKey
 type RouteSection = 'today' | ModuleKey | 'technical-analysis' | 'account' | 'admin' | 'stock'
-type ThemePreference = 'light' | 'dark' | 'system'
 
 const route = useRoute()
 const routeSection = computed<RouteSection>(() => {
@@ -592,8 +610,8 @@ const routePageMeta = computed(() => {
     market: { kicker: '市場背景', title: '今天的市場大概是什麼天氣？', description: '看主要指標和資料日期，先了解背景，再決定要不要做什麼。' },
     'technical-analysis': { kicker: '技術分析', title: '把價格的變化攤開來看。', description: '用日、週、月線和常見指標觀察歷史資料，最多比較三個標的。' },
     stock: { kicker: '個股詳情', title: '把一檔標的看完整。', description: '查價格、持倉、筆記和交易紀錄，資料各自標示日期與來源。' },
-    account: { kicker: '我的帳號', title: '帳號和資料，都在這裡看。', description: '確認登入、儲存方式和帳號狀態。' },
-    admin: { kicker: '管理者', title: '管理帳號和系統設定。', description: '只處理使用權限與運作狀態，不查看投資內容。' },
+    account: { kicker: '我的帳號', title: '帳號和資料，都在這裡看。', description: '確認登入、帳號狀態，並調整你的個人偏好。' },
+    admin: { kicker: '管理帳號與系統', title: '管理帳號和系統設定。', description: '只處理使用權限與運作狀態，不查看投資內容。' },
   }
   return pages[routeSection.value]
 })
@@ -612,28 +630,76 @@ const pageKicker = computed(() => routeSection.value === 'today'
   ? todayLabel.value
   : `投資日誌・${routePageMeta.value.kicker}`)
 
+// 「更多」收合了好幾個子頁面，只靠分頁列本身的「更多」兩個字，
+// 使用者在子頁面之間切換時完全看不出目前在看哪一個，只能回去看內文最上面那行小字。
+// 這裡讓分頁列在子頁面裡直接改標成「更多｜XX」，跟下拉選單裡的醒目樣式互相對應。
+const moreMenuSections: RouteSection[] = ['news', 'snapshots', 'transactions', 'attention', 'technical-analysis', 'account', 'admin']
+const isMoreSectionActive = computed(() => moreMenuSections.includes(routeSection.value))
+const moreSummaryLabel = computed(() => isMoreSectionActive.value ? `更多｜${routePageMeta.value.kicker}` : '更多')
+
 type LayoutOption = LayoutPreset | SavedLayout
 const defaultLayouts = createDefaultLayouts()
 const layoutCatalog = shallowRef<LayoutOption[]>(defaultLayouts)
 const activeLayoutId = shallowRef(defaultLayouts[0].id)
 const activeLayoutConfig = shallowRef<LayoutConfig>(cloneLayoutConfig(defaultLayouts[0].config))
-const layoutLoading = shallowRef(false)
-const layoutSaving = shallowRef(false)
-const layoutPersistence = shallowRef<'local' | 'cloud'>('local')
-const layoutMessage = shallowRef('')
-const layoutError = shallowRef('')
+const {
+  loading: layoutLoading,
+  saving: layoutSaving,
+  persistence: layoutPersistence,
+  message: layoutMessage,
+  error: layoutError,
+} = useSyncStatus()
 const isLayoutEditing = shallowRef(false)
 const draggedModule = shallowRef<ModuleKey | null>(null)
 const dropTargetModule = shallowRef<ModuleKey | null>(null)
 const theme = shallowRef<'light' | 'dark'>('light')
 const moreMenuOpen = shallowRef(false)
+const accountMenuOpen = shallowRef(false)
+const moreSummaryRef = shallowRef<HTMLElement | null>(null)
+const morePanelStyle = shallowRef<Record<string, string>>({})
+// 手機版的分頁列改成橫向捲動之後，「更多」的下拉選單如果還是用絕對定位、
+// 掛在捲動容器裡面，會被 overflow-x 一起裁切掉（連帶把它的垂直方向也裁掉）。
+// 所以手機版改成量出按鈕在畫面上的實際位置，用 position: fixed 貼齊按鈕下方，
+// 這樣選單才不會被捲動範圍吃掉；桌機維持原本 CSS 的絕對定位，不受影響。
+function updateMorePanelPosition(): void {
+  if (typeof window === 'undefined' || !moreSummaryRef.value || window.innerWidth > 720) {
+    morePanelStyle.value = {}
+    return
+  }
+  const rect = moreSummaryRef.value.getBoundingClientRect()
+  morePanelStyle.value = {
+    position: 'fixed',
+    top: `${Math.round(rect.bottom + 8)}px`,
+    right: `${Math.round(window.innerWidth - rect.right)}px`,
+  }
+}
 
 function closeMoreMenu(): void {
   moreMenuOpen.value = false
 }
 
 function toggleMoreMenu(): void {
+  if (!moreMenuOpen.value) updateMorePanelPosition()
   moreMenuOpen.value = !moreMenuOpen.value
+}
+
+function closeAccountMenu(): void {
+  accountMenuOpen.value = false
+}
+
+function toggleAccountMenu(): void {
+  accountMenuOpen.value = !accountMenuOpen.value
+}
+
+// 頭部的快速切換鈕：略過「跟隨系統」，直接在淺色／深色之間切換，
+// 跟「我的帳號」頁面裡的主題偏好共用同一套保存邏輯（本機／雲端）。
+function toggleThemeQuick(): void {
+  void saveThemePreference(theme.value === 'dark' ? 'light' : 'dark')
+}
+
+async function handleSignOutFromMenu(): Promise<void> {
+  closeAccountMenu()
+  await signOut()
 }
 let scrollTriggerCleanup: (() => void) | null = null
 let scrollTriggerRefresh: (() => void) | null = null
@@ -648,201 +714,142 @@ const aiPreferenceStorageLabel = computed(() => aiPreferencePersistence.value ==
 const quoteSourcePreferenceStorageKey = (userId: string | null): string =>
   `investment-journal-quote-source-preferences${userId ? `-${userId}` : ''}`
 
-function cloneQuoteSourcePreferences(preferences: QuoteSourcePreferenceState): QuoteSourcePreferenceState {
-  return {
-    TW: [...preferences.TW],
-    US: [...preferences.US],
-  }
-}
-
-function readLocalQuoteSourcePreferences(userId: string | null): QuoteSourcePreferenceState {
-  try {
-    const raw = JSON.parse(window.localStorage.getItem(quoteSourcePreferenceStorageKey(userId)) ?? 'null')
-    return normalizeQuoteSourcePreferences(raw)
-  } catch {
-    return createDefaultQuoteSourcePreferences()
-  }
-}
-
-function persistLocalQuoteSourcePreferences(userId: string | null): void {
-  try {
-    window.localStorage.setItem(
-      quoteSourcePreferenceStorageKey(userId),
-      JSON.stringify(quoteSourcePreferences.value),
-    )
-  } catch {
-    // Keep the current preference in memory when local storage is unavailable.
-  }
-}
-
-function loadLocalQuoteSourcePreferences(userId: string | null): void {
-  quoteSourcePreferences.value = readLocalQuoteSourcePreferences(userId)
-  quoteSourcePreferencePersistence.value = 'local'
-  quoteSourcePreferenceMessage.value = ''
-  quoteSourcePreferenceError.value = ''
-}
-
-async function loadCloudQuoteSourcePreferences(userId: string): Promise<void> {
-  if (!supabase) {
-    loadLocalQuoteSourcePreferences(userId)
-    return
-  }
-
-  quoteSourcePreferenceLoading.value = true
-  quoteSourcePreferenceError.value = ''
-  try {
+const quoteSourcePreferenceHandlers: CloudPreferenceHandlers<QuoteSourcePreferenceState> = {
+  readLocal(userId) {
+    try {
+      const raw = JSON.parse(window.localStorage.getItem(quoteSourcePreferenceStorageKey(userId)) ?? 'null')
+      return normalizeQuoteSourcePreferences(raw)
+    } catch {
+      return createDefaultQuoteSourcePreferences()
+    }
+  },
+  persistLocal(userId, value) {
+    try {
+      window.localStorage.setItem(quoteSourcePreferenceStorageKey(userId), JSON.stringify(value))
+    } catch {
+      // Keep the current preference in memory when local storage is unavailable.
+    }
+  },
+  async readCloud(userId) {
+    if (!supabase) return null
     const { data, error } = await supabase
       .from('user_quote_preferences')
       .select('tw_source_order, us_source_order')
       .eq('user_id', userId)
       .maybeSingle()
     if (error) throw error
+    return data ? normalizeQuoteSourcePreferences(data) : null
+  },
+  async writeCloud(userId, value) {
+    if (!supabase) throw new Error('Supabase 尚未設定')
+    const { error } = await supabase
+      .from('user_quote_preferences')
+      .upsert({
+        user_id: userId,
+        tw_source_order: value.TW,
+        us_source_order: value.US,
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'user_id' })
+    if (error) throw error
+  },
+  isCloudAvailable: () => Boolean(supabase),
+}
 
-    const next = data
-      ? normalizeQuoteSourcePreferences(data)
-      : readLocalQuoteSourcePreferences(userId)
-    quoteSourcePreferences.value = next
-    persistLocalQuoteSourcePreferences(userId)
-    quoteSourcePreferencePersistence.value = 'cloud'
-  } catch {
-    const fallbackMessage = '雲端來源順序目前讀不到，先使用這台裝置的設定。'
-    loadLocalQuoteSourcePreferences(userId)
-    quoteSourcePreferenceError.value = fallbackMessage
-  } finally {
-    quoteSourcePreferenceLoading.value = false
-  }
+function loadLocalQuoteSourcePreferences(userId: string | null): void {
+  quoteSourcePreferenceState.loadLocal(quoteSourcePreferenceHandlers, userId)
+}
+
+async function loadCloudQuoteSourcePreferences(userId: string): Promise<void> {
+  await quoteSourcePreferenceState.loadCloud(
+    quoteSourcePreferenceHandlers,
+    userId,
+    '雲端來源順序目前讀不到，先使用這台裝置的設定。',
+  )
 }
 
 async function saveQuoteSourcePreferences(next: QuoteSourcePreferenceState): Promise<void> {
-  const normalized = normalizeQuoteSourcePreferences(next)
-  quoteSourcePreferences.value = cloneQuoteSourcePreferences(normalized)
-  persistLocalQuoteSourcePreferences(currentUser.value?.id ?? null)
-  quoteSourcePreferenceSaving.value = true
-  quoteSourcePreferenceMessage.value = ''
-  quoteSourcePreferenceError.value = ''
-
-  try {
-    if (quoteSourcePreferencePersistence.value === 'cloud' && supabase && currentUser.value) {
-      const { error } = await supabase
-        .from('user_quote_preferences')
-        .upsert({
-          user_id: currentUser.value.id,
-          tw_source_order: normalized.TW,
-          us_source_order: normalized.US,
-          updated_at: new Date().toISOString(),
-        }, { onConflict: 'user_id' })
-      if (error) throw error
-    } else {
-      quoteSourcePreferencePersistence.value = 'local'
-    }
-
-    quoteSourcePreferenceMessage.value = '行情來源順序已保存；只影響 fallback 順序。'
-    await loadMarketPrices(portfolio.value)
-  } catch {
-    quoteSourcePreferencePersistence.value = 'local'
-    quoteSourcePreferenceError.value = '雲端保存不了，已先保存在這台裝置；新順序仍會套用。'
-    await loadMarketPrices(portfolio.value)
-  } finally {
-    quoteSourcePreferenceSaving.value = false
-  }
+  await quoteSourcePreferenceState.save(
+    quoteSourcePreferenceHandlers,
+    currentUser.value?.id ?? null,
+    normalizeQuoteSourcePreferences(next),
+    {
+      success: '行情來源順序已保存；只影響 fallback 順序。',
+      error: '雲端保存不了，已先保存在這台裝置；新順序仍會套用。',
+    },
+  )
+  await loadMarketPrices(portfolio.value)
 }
 
 const aiPreferenceStorageKey = (userId: string | null): string =>
   `investment-journal-ai-preferences${userId ? `-${userId}` : ''}`
 
-function cloneAiPreferences(preferences: AiPreferenceState): AiPreferenceState {
-  return { ...preferences }
-}
-
-function readLocalAiPreferences(userId: string | null): AiPreferenceState {
-  try {
-    const raw = JSON.parse(window.localStorage.getItem(aiPreferenceStorageKey(userId)) ?? 'null')
-    return normalizeAiPreferences(raw)
-  } catch {
-    return createDefaultAiPreferences()
-  }
-}
-
-function persistLocalAiPreferences(userId: string | null): void {
-  try {
-    window.localStorage.setItem(aiPreferenceStorageKey(userId), JSON.stringify(aiPreferences.value))
-  } catch {
-    // Keep the current preference in memory when local storage is unavailable.
-  }
-}
-
-function loadLocalAiPreferences(userId: string | null): void {
-  aiPreferences.value = readLocalAiPreferences(userId)
-  aiPreferencePersistence.value = 'local'
-  aiPreferenceMessage.value = ''
-  aiPreferenceError.value = ''
-}
-
-async function loadCloudAiPreferences(userId: string): Promise<void> {
-  if (!supabase) {
-    loadLocalAiPreferences(userId)
-    return
-  }
-
-  aiPreferenceLoading.value = true
-  aiPreferenceError.value = ''
-  try {
+const aiPreferenceHandlers: CloudPreferenceHandlers<AiPreferenceState> = {
+  readLocal(userId) {
+    try {
+      const raw = JSON.parse(window.localStorage.getItem(aiPreferenceStorageKey(userId)) ?? 'null')
+      return normalizeAiPreferences(raw)
+    } catch {
+      return createDefaultAiPreferences()
+    }
+  },
+  persistLocal(userId, value) {
+    try {
+      window.localStorage.setItem(aiPreferenceStorageKey(userId), JSON.stringify(value))
+    } catch {
+      // Keep the current preference in memory when local storage is unavailable.
+    }
+  },
+  async readCloud(userId) {
+    if (!supabase) return null
     const { data, error } = await supabase
       .from('user_ai_preferences')
       .select('account_summary_level, account_summary_format, portfolio_summary_level, portfolio_summary_format, include_journal_notes')
       .eq('user_id', userId)
       .maybeSingle()
     if (error) throw error
+    return data ? normalizeAiPreferences(data) : null
+  },
+  async writeCloud(userId, value) {
+    if (!supabase) throw new Error('Supabase 尚未設定')
+    const { error } = await supabase
+      .from('user_ai_preferences')
+      .upsert({
+        user_id: userId,
+        account_summary_level: value.accountLength,
+        account_summary_format: value.accountFormat,
+        portfolio_summary_level: value.portfolioLength,
+        portfolio_summary_format: value.portfolioFormat,
+        include_journal_notes: value.includeJournalNotes,
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'user_id' })
+    if (error) throw error
+  },
+  isCloudAvailable: () => Boolean(supabase),
+}
 
-    aiPreferences.value = data
-      ? normalizeAiPreferences(data)
-      : readLocalAiPreferences(userId)
-    persistLocalAiPreferences(userId)
-    aiPreferencePersistence.value = 'cloud'
-  } catch {
-    const fallbackMessage = '雲端 AI 偏好目前讀不到，先使用這台裝置的設定。'
-    loadLocalAiPreferences(userId)
-    aiPreferenceError.value = fallbackMessage
-  } finally {
-    aiPreferenceLoading.value = false
-  }
+function loadLocalAiPreferences(userId: string | null): void {
+  aiPreferenceState.loadLocal(aiPreferenceHandlers, userId)
+}
+
+async function loadCloudAiPreferences(userId: string): Promise<void> {
+  await aiPreferenceState.loadCloud(
+    aiPreferenceHandlers,
+    userId,
+    '雲端 AI 偏好目前讀不到，先使用這台裝置的設定。',
+  )
 }
 
 async function saveAiPreferences(next: AiPreferenceState): Promise<void> {
-  const normalized = normalizeAiPreferences(next)
-  aiPreferences.value = cloneAiPreferences(normalized)
-  persistLocalAiPreferences(currentUser.value?.id ?? null)
-  aiPreferenceSaving.value = true
-  aiPreferenceMessage.value = ''
-  aiPreferenceError.value = ''
-
-  try {
-    if (aiPreferencePersistence.value === 'cloud' && supabase && currentUser.value) {
-      const { error } = await supabase
-        .from('user_ai_preferences')
-        .upsert({
-          user_id: currentUser.value.id,
-          account_summary_level: normalized.accountLength,
-          account_summary_format: normalized.accountFormat,
-          portfolio_summary_level: normalized.portfolioLength,
-          portfolio_summary_format: normalized.portfolioFormat,
-          include_journal_notes: normalized.includeJournalNotes,
-          updated_at: new Date().toISOString(),
-        }, { onConflict: 'user_id' })
-      if (error) throw error
-    } else {
-      aiPreferencePersistence.value = 'local'
-    }
-
-    aiPreferenceMessage.value = 'AI 偏好已保存；新的整理會依這些設定產生。'
-    await Promise.all([loadTodayConclusion(), loadNewsSummary()])
-  } catch {
-    aiPreferencePersistence.value = 'local'
-    aiPreferenceError.value = '雲端保存不了，已先保存在這台裝置；新設定仍會套用。'
-    await Promise.all([loadTodayConclusion(), loadNewsSummary()])
-  } finally {
-    aiPreferenceSaving.value = false
-  }
+  await aiPreferenceState.save(
+    aiPreferenceHandlers,
+    currentUser.value?.id ?? null,
+    normalizeAiPreferences(next),
+    {
+      success: 'AI 偏好已保存；新的整理會依這些設定產生。',
+      error: '雲端保存不了，已先保存在這台裝置；新設定仍會套用。',
+    },
+  )
+  await Promise.all([loadTodayConclusion(), loadNewsSummary()])
 }
 
 async function aiRequestHeaders(): Promise<Record<string, string>> {
@@ -972,8 +979,18 @@ function handleLayoutSelect(id: string): void {
 }
 
 function handleLayoutToggle(key: ModuleKey, visible: boolean): void {
-  updateActiveLayout(setLayoutVisibility(activeLayoutConfig.value, key, visible))
+  const next = setLayoutVisibility(activeLayoutConfig.value, key, visible)
+  // setLayoutVisibility silently drops the module once `visible` is already at the cap.
+  // LayoutEditor disables the checkbox before this can normally fire (see isVisibilityLocked there)
+  // — this is a defensive fallback so a rejected toggle still surfaces an explanation instead of
+  // failing without one (see the bug report: "勾選之後保存...並沒有出現這幾個版面").
+  if (visible && !next.visible.includes(key)) {
+    layoutError.value = `已顯示滿 ${maxVisibleModules} 個區塊，請先取消勾選其他項目，再勾選這一個。`
+    return
+  }
+  updateActiveLayout(next)
   layoutMessage.value = ''
+  layoutError.value = ''
 }
 
 function handleLayoutMove(key: ModuleKey, offset: number): void {
@@ -1226,7 +1243,7 @@ watch(() => route.fullPath, async () => {
   draggedModule.value = null
   dropTargetModule.value = null
   moreMenuOpen.value = false
-  themeMenuOpen.value = false
+  accountMenuOpen.value = false
   resetDashboardPointer()
   await nextTick()
   void setupScrollTrigger()
@@ -1235,6 +1252,21 @@ watch(() => route.fullPath, async () => {
 const hasForeignCurrency = computed(() =>
   portfolio.value.cash.USD > 0 || portfolio.value.holdings.some((holding) => holding.currency === 'USD'),
 )
+
+// Unlike `hasForeignCurrency` (today's holdings/cash only), the annualized
+// return replays every historical trade, dividend, and corporate event, plus
+// the frozen baseline holdings — any of which can be USD-denominated even
+// after the current portfolio has gone back to all-TWD (e.g. a fully sold
+// US position). Falling back to `hasForeignCurrency` here would silently
+// convert those historical USD flows at 1:1 instead of refusing to compute.
+const hasHistoricalForeignCurrency = computed(() => {
+  if (hasForeignCurrency.value) return true
+  if (initialPortfolio.value?.holdings.some((holding) => holding.currency === 'USD')) return true
+  if (transactions.value.some((trade) => trade.currency === 'USD')) return true
+  if (cashDividends.value.some((dividend) => dividend.currency === 'USD')) return true
+  if (corporateEvents.value.some((event) => event.currency === 'USD')) return true
+  return false
+})
 
 const effectiveUsdToTwd = computed(() => exchangeRate.value?.usdToTwd ?? null)
 
@@ -1317,6 +1349,28 @@ const realizedPnlReport = computed(() => initialPortfolio.value
   ? calculateRealizedPnl(initialPortfolio.value, transactions.value, initialPortfolioDate.value, corporateEvents.value)
   : null)
 
+const investmentReturnReport = computed(() => {
+  const summary = portfolioSummary.value
+  if (!initialPortfolio.value || !summary) return null
+
+  const usdToTwd = effectiveUsdToTwd.value
+  if (hasHistoricalForeignCurrency.value && usdToTwd === null) return null
+
+  return calculateInvestmentReturn(
+    initialPortfolio.value,
+    transactions.value,
+    cashDividends.value,
+    corporateEvents.value,
+    initialPortfolioDate.value,
+    summary.stockValue,
+    new Date().toISOString(),
+    {
+      displayCurrency: summary.displayCurrency,
+      usdToTwd: usdToTwd ?? 1,
+    },
+  )
+})
+
 const stockDetailHolding = computed(() => {
   const selection = stockSelection.value
   if (!selection) return null
@@ -1381,29 +1435,21 @@ function openTodayConclusionSource(source: TodayConclusionSourceRef): void {
   scrollToTodayConclusionSource(source.sourceId === 'portfolio-cash-details' ? 'portfolio-cash-details' : 'portfolio-details')
 }
 
-const THEME_STORAGE_KEY = 'investment-journal-theme'
-const themePreference = shallowRef<ThemePreference>('system')
-const themeMenuOpen = shallowRef(false)
+const themePreferenceState = useCloudPreference<ThemePreference>(createDefaultThemePreference)
+const {
+  value: themePreference,
+  loading: themePreferenceLoading,
+  saving: themePreferenceSaving,
+  persistence: themePreferencePersistence,
+  message: themePreferenceMessage,
+  error: themePreferenceError,
+} = themePreferenceState
 let themeMediaQuery: MediaQueryList | null = null
 
-const themePreferenceLabel = computed(() => ({
-  light: '淺色',
-  dark: '深色',
-  system: '依照裝置系統',
-}[themePreference.value]))
+const themePreferenceStorageLabel = computed(() => themePreferencePersistence.value === 'cloud' ? '登入後・雲端保存' : '目前裝置保存')
 
 function systemPrefersDark(): boolean {
   return typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches === true
-}
-
-function readStoredThemePreference(): ThemePreference {
-  try {
-    const stored = window.localStorage.getItem(THEME_STORAGE_KEY)
-    if (stored === 'dark' || stored === 'light' || stored === 'system') return stored
-  } catch {
-    // Keep the default ('system') when local storage is unavailable.
-  }
-  return 'system'
 }
 
 function resolveTheme(preference: ThemePreference): 'light' | 'dark' {
@@ -1428,23 +1474,114 @@ function handleSystemThemeChange(): void {
   if (themePreference.value === 'system') theme.value = resolveTheme('system')
 }
 
-function setThemePreference(next: ThemePreference): void {
-  themePreference.value = next
-  applyThemeToDocument(next)
+// Pre-account-sync visitors kept their choice under this single, global key.
+const LEGACY_THEME_STORAGE_KEY = 'investment-journal-theme'
+// Which signed-in user last resolved a theme on this device, so the next
+// mount can paint their real preference immediately instead of flashing the
+// system default while the session/cloud round-trip is still in flight.
+const LAST_THEME_USER_STORAGE_KEY = 'investment-journal-last-theme-user'
+
+const themePreferenceStorageKey = (userId: string): string => `investment-journal-theme-preference-${userId}`
+
+function readLocalThemePreference(userId: string): ThemePreference {
   try {
-    window.localStorage.setItem(THEME_STORAGE_KEY, next)
+    const stored = window.localStorage.getItem(themePreferenceStorageKey(userId))
+    if (stored !== null) return normalizeThemePreference(stored)
+
+    // One-time migration: adopt whatever this device had saved through the
+    // old, pre-account header toggle rather than silently discarding it the
+    // first time this user's per-account preference loads.
+    const legacy = window.localStorage.getItem(LEGACY_THEME_STORAGE_KEY)
+    if (isThemePreference(legacy)) {
+      window.localStorage.setItem(themePreferenceStorageKey(userId), legacy)
+      window.localStorage.removeItem(LEGACY_THEME_STORAGE_KEY)
+      return legacy
+    }
+    return createDefaultThemePreference()
   } catch {
-    // Keep the choice in memory when local storage is unavailable.
+    return createDefaultThemePreference()
   }
-  themeMenuOpen.value = false
 }
 
-function toggleThemeMenu(): void {
-  themeMenuOpen.value = !themeMenuOpen.value
+function persistLocalThemePreference(userId: string, value: ThemePreference): void {
+  try {
+    window.localStorage.setItem(themePreferenceStorageKey(userId), value)
+  } catch {
+    // Keep the current preference in memory when local storage is unavailable.
+  }
 }
 
-function closeThemeMenu(): void {
-  themeMenuOpen.value = false
+function rememberLastThemeUser(userId: string): void {
+  try {
+    window.localStorage.setItem(LAST_THEME_USER_STORAGE_KEY, userId)
+  } catch {
+    // Best-effort only; the theme still resolves correctly once the session loads.
+  }
+}
+
+const themePreferenceHandlers: CloudPreferenceHandlers<ThemePreference> = {
+  readLocal: (userId) => userId ? readLocalThemePreference(userId) : createDefaultThemePreference(),
+  persistLocal: (userId, value) => { if (userId) persistLocalThemePreference(userId, value) },
+  async readCloud(userId) {
+    if (!supabase) return null
+    const { data, error } = await supabase
+      .from('user_display_preferences')
+      .select('theme_preference')
+      .eq('user_id', userId)
+      .maybeSingle()
+    if (error) throw error
+    return data ? normalizeThemePreference(data) : null
+  },
+  async writeCloud(userId, value) {
+    if (!supabase) throw new Error('Supabase 尚未設定')
+    const { error } = await supabase
+      .from('user_display_preferences')
+      .upsert({ user_id: userId, theme_preference: value, updated_at: new Date().toISOString() }, { onConflict: 'user_id' })
+    if (error) throw error
+  },
+  isCloudAvailable: () => Boolean(supabase),
+}
+
+function resetThemePreferenceToSystem(): void {
+  themePreferenceState.loadLocal(themePreferenceHandlers, null)
+  applyThemeToDocument(themePreference.value)
+}
+
+function seedInitialThemePreference(): void {
+  try {
+    const lastUserId = window.localStorage.getItem(LAST_THEME_USER_STORAGE_KEY)
+    if (lastUserId) {
+      themePreferenceState.loadLocal(themePreferenceHandlers, lastUserId)
+      applyThemeToDocument(themePreference.value)
+      return
+    }
+  } catch {
+    // Fall through to the system default below.
+  }
+  resetThemePreferenceToSystem()
+}
+
+async function loadCloudThemePreference(userId: string): Promise<void> {
+  rememberLastThemeUser(userId)
+  await themePreferenceState.loadCloud(
+    themePreferenceHandlers,
+    userId,
+    '雲端主題偏好目前讀不到，先使用這台裝置的設定。',
+  )
+  applyThemeToDocument(themePreference.value)
+}
+
+async function saveThemePreference(next: ThemePreference): Promise<void> {
+  applyThemeToDocument(next)
+  await themePreferenceState.save(
+    themePreferenceHandlers,
+    currentUser.value?.id ?? null,
+    next,
+    {
+      success: '主題偏好已保存。',
+      error: '雲端保存不了，已先保存在這台裝置；新主題仍會套用。',
+    },
+  )
 }
 
 const quoteSourceLabel = computed(() => {
@@ -1470,6 +1607,19 @@ function quoteSourceStatus(key: string): string {
   return sourceOrderForMarket(market, quoteSourcePreferences.value)[0] === sourceKey
     ? '主要來源'
     : 'fallback'
+}
+
+// 示範模式的現價／損益是寫死的範例數字，從未真的打過報價 API，
+// 所以「行情來源」「資料日期」不能沿用「尚未取得」——那個字樣是給
+// 「已登入、但這次查詢失敗」用的錯誤狀態，混在示範資料上會讓人以為資料出錯。
+function holdingQuoteSourceLabel(key: string): string {
+  if (isPreviewPortfolio.value) return '示範資料'
+  return `${quoteSources.value[key] ?? '尚未取得'} · ${quoteSourceStatus(key)}`
+}
+
+function holdingQuoteDateLabel(key: string): string {
+  if (isPreviewPortfolio.value) return '示範資料，非即時行情'
+  return formatQuoteDataDate(quoteDataDates.value[key])
 }
 
 const currentTransactionCount = computed(() =>
@@ -2259,16 +2409,31 @@ async function loadNewsSummary(): Promise<void> {
   newsError.value = ''
 
   try {
-    const feed = await $fetch<{
+    const watchedSymbols = watchConditions.value.map((condition) => ({ market: condition.market, symbol: condition.symbol }))
+
+    // Split from the AI-summary call below: a failed news fetch and a failed AI summary are very
+    // different situations (no news at all vs. news is fine but the write-up isn't), and lumping
+    // both into one catch produced a single generic message no matter which one actually broke —
+    // impossible to tell "NewsAPI 額度用完" from "Gemini 額度用完" from "設定沒填", all of which
+    // just showed up as "看不到新聞".
+    let feed: {
       articles: Omit<NewsArticle, 'matchedHoldingLabels' | 'relatedCount' | 'relatedSources'>[]
       fetchedAt: string
-    }>('/api/news', {
-      query: { q: newsQueryForPortfolio(portfolio.value) },
-    })
+    }
+    try {
+      feed = await $fetch('/api/news', {
+        query: { q: newsQueryForPortfolio(portfolio.value, watchedSymbols) },
+      })
+    } catch (error) {
+      const statusCode = (error as { statusCode?: number; response?: { status?: number } })?.statusCode
+        ?? (error as { response?: { status?: number } })?.response?.status
+      newsError.value = newsFetchErrorMessage(statusCode)
+      return
+    }
 
     // Raw news list is set before the AI call below, so a failed/slow AI summary never hides it —
     // the AI's "今天的新聞摘要" conclusion is a separate concern from this article list.
-    const articles = processNewsArticles(feed.articles, portfolio.value, holdingNames)
+    const articles = processNewsArticles(feed.articles, portfolio.value, holdingNames, watchedSymbols)
     newsArticles.value = articles
     newsFetchedAt.value = feed.fetchedAt
 
@@ -2282,17 +2447,19 @@ async function loadNewsSummary(): Promise<void> {
       return
     }
 
-    const summary = await $fetch<NewsSummary>('/api/ai/news-summary', {
-      method: 'POST',
-      body: { articles, aiPreferences: aiPreferences.value },
-    })
-    newsSummary.value = summary
-    newsArticles.value = articles.map((article, index) => ({
-      ...article,
-      translatedTitle: summary.translatedTitles[index] || article.title,
-    }))
-  } catch {
-    newsError.value = '新聞來源或 AI 摘要目前更新不了，請確認服務設定後再試。'
+    try {
+      const summary = await $fetch<NewsSummary>('/api/ai/news-summary', {
+        method: 'POST',
+        body: { articles, aiPreferences: aiPreferences.value },
+      })
+      newsSummary.value = summary
+      newsArticles.value = articles.map((article, index) => ({
+        ...article,
+        translatedTitle: summary.translatedTitles[index] || article.title,
+      }))
+    } catch {
+      newsError.value = 'AI 新聞摘要暫時產生不了，下面的新聞清單仍是最新的。'
+    }
   } finally {
     newsLoading.value = false
   }
@@ -2458,11 +2625,13 @@ async function handleAuthenticatedSession(userId: string): Promise<void> {
     await loadCloudLayouts(userId)
     await loadCloudQuoteSourcePreferences(userId)
     await loadCloudAiPreferences(userId)
+    await loadCloudThemePreference(userId)
     await loadCloudPortfolio(userId)
   } else {
     loadLocalLayouts(null)
     loadLocalQuoteSourcePreferences(null)
     loadLocalAiPreferences(null)
+    resetThemePreferenceToSystem()
   }
 }
 
@@ -2894,11 +3063,16 @@ async function summarizeJournalEntry(entry: JournalEntry): Promise<void> {
 
   try {
     const headers = await aiRequestHeaders()
-    const result = await $fetch<{ summary: string }>('/api/ai/journal-summary', {
-      method: 'POST',
-      headers,
-      body: { content: entry.content },
-    })
+    let result: { summary: string }
+    try {
+      result = await $fetch<{ summary: string }>('/api/ai/journal-summary', {
+        method: 'POST',
+        headers,
+        body: { content: entry.content },
+      })
+    } catch {
+      throw new Error('AI 筆記目前整理不了，請稍後再試。')
+    }
     const { data, error } = await supabase
       .from('journal_entries')
       .update({ ai_summary: result.summary })
@@ -3102,7 +3276,11 @@ async function saveDisplayCurrency(next: Currency): Promise<void> {
 }
 
 function toggleTradeForm(): void {
-  if (!initialPortfolio.value && currentUser.value) {
+  if (!currentUser.value) {
+    tradeError.value = '請先用 Google 登入，才能記交易。'
+    return
+  }
+  if (!initialPortfolio.value) {
     tradeError.value = '請先設定起始資產，才能開始記交易。'
     return
   }
@@ -3967,8 +4145,7 @@ async function signOut(): Promise<void> {
 let authSubscription: { unsubscribe: () => void } | null = null
 
 onMounted(async () => {
-  themePreference.value = readStoredThemePreference()
-  applyThemeToDocument(themePreference.value)
+  seedInitialThemePreference()
   if (typeof window !== 'undefined' && window.matchMedia) {
     themeMediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
     themeMediaQuery.addEventListener('change', handleSystemThemeChange)
@@ -3995,6 +4172,7 @@ onMounted(async () => {
       loadLocalLayouts(null)
       loadLocalQuoteSourcePreferences(null)
       loadLocalAiPreferences(null)
+      resetThemePreferenceToSystem()
       void loadExchangeRate()
       void loadNewsSummary()
       return
@@ -4036,7 +4214,8 @@ onUnmounted(() => {
           <span class="brand-mark" aria-hidden="true">意</span>
           <span class="brand-name">我的投資日誌</span>
         </NuxtLink>
-        <nav class="primary-nav" aria-label="主要導覽">
+        <div class="header-actions">
+        <nav class="primary-nav" aria-label="主要導覽" @scroll="closeMoreMenu">
           <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'today' }" to="/" :aria-current="routeSection === 'today' ? 'page' : undefined">今日一覽</NuxtLink>
           <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'portfolio' }" to="/portfolio" :aria-current="routeSection === 'portfolio' ? 'page' : undefined">我的投資</NuxtLink>
           <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'goals' }" to="/goals" :aria-current="routeSection === 'goals' ? 'page' : undefined">生活目標</NuxtLink>
@@ -4049,64 +4228,98 @@ onUnmounted(() => {
             @mouseleave="moreMenuOpen = false"
           >
             <button
+              ref="moreSummaryRef"
               type="button"
               class="nav-link more-summary"
-              :class="{ 'nav-link-active': ['news', 'snapshots', 'transactions', 'attention', 'technical-analysis', 'account', 'admin'].includes(routeSection) }"
+              :class="{ 'nav-link-active': isMoreSectionActive }"
               :aria-expanded="moreMenuOpen"
               aria-haspopup="true"
               @click="toggleMoreMenu"
-            >更多</button>
-            <div v-show="moreMenuOpen" class="more-panel" role="menu" aria-label="更多功能" @click="closeMoreMenu">
+            >{{ moreSummaryLabel }}</button>
+            <div v-show="moreMenuOpen" class="more-panel" :style="morePanelStyle" role="menu" aria-label="更多功能" @click="closeMoreMenu">
               <NuxtLink class="more-link" :class="{ 'more-link-active': routeSection === 'news' }" to="/news" role="menuitem">新聞整理</NuxtLink>
               <NuxtLink class="more-link" :class="{ 'more-link-active': routeSection === 'snapshots' }" to="/snapshots" role="menuitem">資產快照</NuxtLink>
               <NuxtLink class="more-link" :class="{ 'more-link-active': routeSection === 'transactions' }" to="/transactions" role="menuitem">交易紀錄</NuxtLink>
               <NuxtLink class="more-link" :class="{ 'more-link-active': routeSection === 'attention' }" to="/attention" role="menuitem">需要留意</NuxtLink>
               <NuxtLink class="more-link" :class="{ 'more-link-active': routeSection === 'technical-analysis' }" to="/technical-analysis" role="menuitem">技術分析</NuxtLink>
-              <NuxtLink v-if="currentUser" class="more-link" :class="{ 'more-link-active': routeSection === 'account' }" to="/account" role="menuitem">我的帳號</NuxtLink>
               <NuxtLink v-if="currentUser && isAdmin" class="more-link" :class="{ 'more-link-active': routeSection === 'admin' }" to="/admin" role="menuitem">管理帳號與系統</NuxtLink>
             </div>
           </div>
-          <div class="theme-menu" @mouseleave="closeThemeMenu">
-            <button
-              class="theme-button"
-              type="button"
-              :aria-label="`主題：${themePreferenceLabel}`"
-              :aria-expanded="themeMenuOpen"
-              aria-haspopup="true"
-              @click="toggleThemeMenu"
-            >
-              <svg v-if="themePreference === 'system'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="8.5"></circle><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" stroke="none"></path></svg>
-              <svg v-else-if="theme === 'dark'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"></path></svg>
-              <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="4.2"></circle><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"></path></svg>
-            </button>
-            <div v-show="themeMenuOpen" class="more-panel theme-panel" role="menu" aria-label="主題選擇">
-              <button
-                type="button"
-                class="more-link"
-                :class="{ 'more-link-active': themePreference === 'light' }"
-                role="menuitemradio"
-                :aria-checked="themePreference === 'light'"
-                @click="setThemePreference('light')"
-              >淺色</button>
-              <button
-                type="button"
-                class="more-link"
-                :class="{ 'more-link-active': themePreference === 'dark' }"
-                role="menuitemradio"
-                :aria-checked="themePreference === 'dark'"
-                @click="setThemePreference('dark')"
-              >深色</button>
-              <button
-                type="button"
-                class="more-link"
-                :class="{ 'more-link-active': themePreference === 'system' }"
-                role="menuitemradio"
-                :aria-checked="themePreference === 'system'"
-                @click="setThemePreference('system')"
-              >依照裝置系統</button>
-            </div>
-          </div>
         </nav>
+        <div class="header-icons">
+        <button
+          type="button"
+          class="theme-toggle-button"
+          :aria-label="theme === 'dark' ? '切換為淺色模式' : '切換為深色模式'"
+          @click="toggleThemeQuick"
+        >
+          <svg v-if="theme === 'dark'" class="theme-toggle-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none">
+            <circle cx="12" cy="12" r="4.3" stroke="currentColor" stroke-width="1.6" />
+            <path d="M12 3v2.4M12 18.6V21M4.2 12H6.6M17.4 12H19.8M6.3 6.3l1.7 1.7M16 16l1.7 1.7M17.7 6.3 16 8M8 16l-1.7 1.7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          </svg>
+          <svg v-else class="theme-toggle-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none">
+            <path d="M20 14.2A8.5 8.5 0 1 1 9.8 4a6.6 6.6 0 0 0 10.2 10.2Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
+          </svg>
+        </button>
+        <div
+          class="account-menu"
+          @mouseenter="accountMenuOpen = true"
+          @mouseleave="accountMenuOpen = false"
+        >
+          <button
+            type="button"
+            class="account-avatar-button"
+            :class="{ 'account-avatar-active': accountMenuOpen }"
+            :aria-expanded="accountMenuOpen"
+            aria-haspopup="true"
+            :aria-label="currentUser ? `帳號選單・${currentUser.email}` : '登入與帳號選單'"
+            @click="toggleAccountMenu"
+          >
+            <span v-if="authLoading" class="account-avatar-icon" aria-hidden="true">…</span>
+            <span v-else-if="currentUser" class="account-avatar-initial" aria-hidden="true">{{ accountInitial }}</span>
+            <svg v-else class="account-avatar-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none">
+              <circle cx="12" cy="8" r="3.4" stroke="currentColor" stroke-width="1.6" />
+              <path d="M5 19c1.4-3.6 4.2-5.4 7-5.4s5.6 1.8 7 5.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            </svg>
+            <span v-if="currentUser && isPreviewPortfolio && !dataLoading" class="account-avatar-dot" aria-hidden="true" />
+          </button>
+          <div v-show="accountMenuOpen" class="account-panel" role="menu" aria-label="帳號與資料狀態" @click="closeAccountMenu">
+            <template v-if="currentUser">
+              <p class="account-panel-label">已登入</p>
+              <strong class="account-panel-email">{{ currentUser.email }}</strong>
+              <p v-if="accountLoading" class="account-panel-note">正在確認帳號狀態…</p>
+              <p v-else-if="accountProfile?.status === 'disabled'" class="account-panel-note account-panel-warning">帳號已停用</p>
+              <p v-else-if="dataLoading" class="account-panel-note">正在把資料同步好…</p>
+              <p v-else-if="isPreviewPortfolio" class="account-panel-note">目前先顯示示範資料；儲存第一筆交易後，就會建立你的雲端投資組合。</p>
+              <NuxtLink class="account-panel-link" to="/account" role="menuitem">我的帳號</NuxtLink>
+              <button
+                type="button"
+                class="portfolio-button account-panel-button"
+                :disabled="authLoading || dataLoading"
+                role="menuitem"
+                @click.stop="handleSignOutFromMenu"
+              >
+                登出
+              </button>
+            </template>
+            <template v-else>
+              <p class="account-panel-label">資料會存在哪裡</p>
+              <strong>現在先看示範資料；登入後才能儲存自己的投資資料。</strong>
+              <button
+                type="button"
+                class="portfolio-button account-panel-button"
+                :disabled="authLoading"
+                role="menuitem"
+                @click.stop="signInWithGoogle"
+              >
+                {{ authLoading ? '確認中…' : '用 Google 登入' }}
+              </button>
+            </template>
+            <p v-if="authError" class="account-panel-error" role="alert">{{ authError }}</p>
+          </div>
+        </div>
+        </div>
+        </div>
       </div>
     </header>
 
@@ -4133,30 +4346,6 @@ onUnmounted(() => {
           </UiButton>
         </div>
       </header>
-
-      <section class="auth-bar" aria-label="帳號與資料狀態">
-        <div>
-          <p class="auth-label">資料會存在哪裡</p>
-          <strong v-if="authLoading">正在確認你的登入狀態…</strong>
-          <strong v-else-if="accountLoading">正在確認帳號狀態…</strong>
-          <strong v-else-if="currentUser && accountProfile?.status === 'disabled'">帳號已停用</strong>
-          <strong v-else-if="currentUser && dataLoading">已登入・正在把資料同步好…</strong>
-          <strong v-else-if="currentUser">已登入・{{ currentUser.email }}</strong>
-          <strong v-else>現在先看示範資料；登入後才能儲存自己的投資資料。</strong>
-          <span v-if="currentUser && isPreviewPortfolio && !dataLoading" class="auth-preview-note">目前先顯示示範資料；儲存第一筆交易後，就會建立你的雲端投資組合。</span>
-          <p v-if="authError" class="auth-error" role="alert">{{ authError }}</p>
-        </div>
-        <UiButton
-          variant="outline"
-          size="sm"
-          class="portfolio-button auth-button"
-          type="button"
-          :disabled="authLoading || dataLoading"
-          @click="currentUser ? signOut() : signInWithGoogle()"
-        >
-          {{ authLoading ? '確認中…' : currentUser ? '登出' : '用 Google 登入' }}
-        </UiButton>
-      </section>
 
       <LayoutEditor
         v-if="routeSection === 'today' && isLayoutEditing"
@@ -4189,13 +4378,39 @@ onUnmounted(() => {
         @mousemove="handleDashboardPointer"
         @mouseleave="resetDashboardPointer"
       >
+        <h2 v-if="routeSection === 'account'" class="account-section-title">帳號</h2>
         <AccountPanel
           v-if="routeSection === 'account'"
           @deleted="signOut"
         />
+        <DataExportPanel
+          v-if="routeSection === 'account'"
+          :client="supabase"
+          :user-id="currentUser?.id ?? null"
+          :enabled="isAccountActive"
+        />
+        <DataImportPanel
+          v-if="routeSection === 'account'"
+          :client="supabase"
+          :user-id="currentUser?.id ?? null"
+          :enabled="isAccountActive"
+          @imported="handleDataImported"
+        />
+        <h2 v-if="routeSection === 'account'" class="account-section-title">偏好設定</h2>
+        <ThemePreferences
+          v-if="routeSection === 'account'"
+          :enabled="isAccountActive"
+          :preference="themePreference"
+          :loading="themePreferenceLoading"
+          :saving="themePreferenceSaving"
+          :persistence-label="themePreferenceStorageLabel"
+          :message="themePreferenceMessage"
+          :error="themePreferenceError"
+          @save="saveThemePreference"
+        />
         <QuoteSourcePreferences
           v-if="routeSection === 'account'"
-          :enabled="Boolean(currentUser && accountProfile?.status === 'active')"
+          :enabled="isAccountActive"
           :preferences="quoteSourcePreferences"
           :loading="quoteSourcePreferenceLoading"
           :saving="quoteSourcePreferenceSaving"
@@ -4206,7 +4421,7 @@ onUnmounted(() => {
         />
         <AiPreferences
           v-if="routeSection === 'account'"
-          :enabled="Boolean(currentUser && accountProfile?.status === 'active')"
+          :enabled="isAccountActive"
           :preferences="aiPreferences"
           :loading="aiPreferenceLoading"
           :saving="aiPreferenceSaving"
@@ -4214,19 +4429,6 @@ onUnmounted(() => {
           :message="aiPreferenceMessage"
           :error="aiPreferenceError"
           @save="saveAiPreferences"
-        />
-        <DataExportPanel
-          v-if="routeSection === 'account'"
-          :client="supabase"
-          :user-id="currentUser?.id ?? null"
-          :enabled="Boolean(currentUser && accountProfile?.status === 'active')"
-        />
-        <DataImportPanel
-          v-if="routeSection === 'account'"
-          :client="supabase"
-          :user-id="currentUser?.id ?? null"
-          :enabled="Boolean(currentUser && accountProfile?.status === 'active')"
-          @imported="handleDataImported"
         />
         <AdminPanel
           v-if="routeSection === 'admin'"
@@ -4466,8 +4668,8 @@ onUnmounted(() => {
                     <strong>{{ holdingNames[holdingKey(holding.market, holding.symbol)] ?? holding.symbol }}</strong>
                     <span>{{ holding.symbol }} · 持有 {{ formatQuantity(holding.quantity) }} 股</span>
                     <span>現價 {{ formatMoney(holding.currentPrice, holding.currency) }} · 平均成本 {{ formatMoney(holding.averageCost, holding.currency) }}</span>
-                    <span>行情來源 {{ quoteSources[holdingKey(holding.market, holding.symbol)] ?? '尚未取得' }} · {{ quoteSourceStatus(holdingKey(holding.market, holding.symbol)) }}</span>
-                    <span>資料日期 {{ formatQuoteDataDate(quoteDataDates[holdingKey(holding.market, holding.symbol)]) }}</span>
+                    <span>行情來源 {{ holdingQuoteSourceLabel(holdingKey(holding.market, holding.symbol)) }}</span>
+                    <span>資料日期 {{ holdingQuoteDateLabel(holdingKey(holding.market, holding.symbol)) }}</span>
                     <span v-if="quoteStaleKeys.has(holdingKey(holding.market, holding.symbol))" class="holding-warning">行情日期比較早</span>
                   </div>
                   <div class="holding-value">
@@ -4672,6 +4874,11 @@ onUnmounted(() => {
           <RealizedPnlSummary
             v-if="currentUser && initialPortfolio"
             :report="realizedPnlReport"
+          />
+
+          <AnnualizedReturnSummary
+            v-if="currentUser && initialPortfolio"
+            :report="investmentReturnReport"
           />
 
           <div class="cash-dividend-module">
@@ -5127,7 +5334,10 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
   font-family: var(--serif); font-size: 14px;
 }
 .brand-name { font-family: var(--serif); font-size: 15px; letter-spacing: .02em; }
+.header-actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
 .primary-nav { display: flex; align-items: center; gap: 22px; row-gap: 8px; flex-wrap: wrap; justify-content: flex-end; position: relative; }
+/* 會員頭像和深淺色切換鈕永遠釘在最右邊，不跟著分頁列一起捲動或換行。 */
+.header-icons { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
 .nav-link {
   position: relative; display: inline-flex; align-items: center;
   min-height: 44px; padding: 10px 0;
@@ -5139,8 +5349,7 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
 }
 .nav-link:hover, .nav-link-active { color: var(--ink); }
 .nav-link-active::after { background: var(--green); }
-.more-menu, .theme-menu { position: relative; padding-bottom: 12px; margin-bottom: -12px; }
-.theme-panel { width: 160px; }
+.more-menu { position: relative; padding-bottom: 12px; margin-bottom: -12px; }
 .more-summary { cursor: pointer; }
 .more-summary::after { content: " ▾"; font-size: 10px; }
 .more-panel {
@@ -5154,11 +5363,50 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
   color: var(--ink); font-size: 12px;
 }
 .more-link:hover, .more-link-active { background: var(--green-soft); color: var(--green); }
-.theme-button, .account-button {
+
+/* ---------- 深淺色切換 ---------- */
+.theme-toggle-button {
   display: flex; align-items: center; justify-content: center;
-  width: 40px; height: 40px; border-radius: 50%; color: var(--muted);
+  width: 36px; height: 36px; border-radius: 50%; flex: 0 0 auto;
+  border: .5px solid var(--line); background: var(--surface); color: var(--muted);
 }
-.theme-button:hover, .account-button:hover { color: var(--ink); background: var(--green-soft); }
+.theme-toggle-button:hover { color: var(--ink); background: var(--green-soft); }
+.theme-toggle-icon { width: 17px; height: 17px; }
+
+/* ---------- 帳號選單 ---------- */
+.account-menu { position: relative; }
+.account-avatar-button {
+  position: relative;
+  display: flex; align-items: center; justify-content: center;
+  width: 36px; height: 36px; border-radius: 50%;
+  border: .5px solid var(--line); background: var(--surface); color: var(--muted);
+}
+.account-avatar-button:hover, .account-avatar-active { color: var(--ink); background: var(--green-soft); }
+.account-avatar-icon { width: 17px; height: 17px; }
+.account-avatar-initial { font-family: var(--serif); font-size: 14px; color: var(--ink); }
+.account-avatar-dot {
+  position: absolute; top: -1px; right: -1px;
+  width: 9px; height: 9px; border-radius: 50%;
+  border: 1.5px solid var(--canvas); background: var(--ochre);
+}
+.account-panel {
+  position: absolute; top: 46px; right: 0; z-index: 6;
+  display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+  width: 260px; padding: 14px 16px;
+  border: .5px solid var(--line); border-radius: 14px;
+  background: var(--surface); box-shadow: 0 6px 20px rgba(30, 28, 22, .1);
+  color: var(--muted); font-size: 13px; text-align: left;
+}
+.account-panel-label { margin: 0; font-family: var(--mono); font-size: 10px; letter-spacing: .1em; text-transform: uppercase; }
+.account-panel strong, .account-panel > strong { color: var(--ink); font-weight: 500; }
+.account-panel-email { word-break: break-all; }
+.account-panel-note { margin: 0; font-size: 12px; }
+.account-panel-warning { color: var(--terracotta); }
+.account-panel-link {
+  align-self: stretch; padding: 6px 0; color: var(--ink); font-size: 12px; text-decoration: underline; text-underline-offset: 2px;
+}
+.account-panel-button { align-self: stretch; justify-content: center; margin-top: 2px; }
+.account-panel-error { margin: 4px 0 0; color: var(--terracotta); }
 
 .content { width: min(1100px, calc(100% - 48px)); margin: 0 auto; padding: 32px 0 96px; flex: 1; }
 
@@ -5172,18 +5420,6 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
 .head-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; color: var(--muted); font-family: var(--mono); font-size: 11px; text-align: right; }
 .head-meta strong { color: var(--ink); font-family: var(--sans); font-weight: 500; }
 
-/* ---------- 帳號狀態列 ---------- */
-.auth-bar {
-  display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
-  margin-bottom: 26px; padding: 14px 18px;
-  border: .5px solid var(--line); border-left: 2px solid var(--ochre);
-  border-radius: var(--radius); background: var(--surface); color: var(--muted); font-size: 13px;
-}
-.auth-label { margin: 0 0 3px; font-family: var(--mono); font-size: 10px; letter-spacing: .1em; text-transform: uppercase; }
-.auth-bar strong { display: block; color: var(--ink); font-weight: 500; }
-.auth-preview-note { display: block; margin-top: 4px; font-size: 12px; }
-.auth-error { margin: 6px 0 0; color: var(--terracotta); }
-
 /* ---------- 版面容器 ---------- */
 .dashboard {
   display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 20px;
@@ -5193,6 +5429,8 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
 .dashboard.is-route-page > * { margin-top: 20px; }
 .dashboard.is-route-page > *:first-child { margin-top: 0; }
 .two-column, .lower-grid { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.account-section-title { grid-column: 1 / -1; margin: 0; color: var(--quiet); font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.account-section-title:first-child { margin-top: 0; }
 @media (max-width: 900px) {
   .dashboard { grid-template-columns: minmax(0, 1fr); }
   .dashboard [data-module-key], .two-column > *, .lower-grid > * { grid-column: 1 / -1 !important; }
@@ -5215,6 +5453,23 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
 [data-module-key] { transition: opacity .14s ease, outline-color .14s ease; }
 .is-layout-editing [data-module-key] { cursor: grab; outline: 1px dashed transparent; outline-offset: 4px; }
 .is-layout-editing [data-module-key]:hover { outline-color: var(--line); }
+/* A drag started with the mouse down on a button/link/select/etc. never reaches the card's own
+   dragstart — the control swallows the mousedown for its own default behavior first, so grabbing
+   one of the module-head action buttons ("更新行情", "看交易紀錄", a news link, …) — a very natural
+   place to start dragging a card from — silently did nothing: no reorder, no error, nothing.
+   Disabling pointer events on interactive descendants while editing means a grab anywhere on the
+   card, including on top of one of these, reliably starts the drag instead; none of them should be
+   actionable mid-reorder anyway (refreshing quotes or navigating a news link while rearranging the
+   dashboard makes no sense). */
+.is-layout-editing [data-module-key] a,
+.is-layout-editing [data-module-key] button,
+.is-layout-editing [data-module-key] select,
+.is-layout-editing [data-module-key] input,
+.is-layout-editing [data-module-key] textarea,
+.is-layout-editing [data-module-key] summary,
+.is-layout-editing [data-module-key] img {
+  pointer-events: none;
+}
 .module-dragging { opacity: .4; cursor: grabbing; }
 .module-drop-target { outline: 2px dashed var(--green) !important; outline-offset: 4px; }
 .is-layout-editing [data-module-key] { position: relative; }
@@ -5402,7 +5657,7 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
 .transaction-copy { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; font-size: 12px; }
 .transaction-status { color: var(--muted); font-family: var(--mono); font-size: 10px; }
 .transaction-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
-.transaction-danger-zone { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.transaction-danger-zone { color: var(--muted); font-family: var(--mono); font-size: 9px; letter-spacing: .06em; text-transform: uppercase; }
 .transaction-history { margin-top: 10px; font-size: 11px; color: var(--muted); }
 .transaction-history-list { margin: 6px 0 0; padding-left: 16px; }
 .transaction-history-item { margin-top: 4px; }
@@ -5448,9 +5703,19 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
 /* ---------- RWD ---------- */
 @media (max-width: 720px) {
   .header-inner { flex-direction: column; align-items: flex-start; gap: 8px; padding-top: 12px; padding-bottom: 8px; }
-  .primary-nav { justify-content: flex-start; width: 100%; }
-  .more-menu, .theme-menu { position: static; }
-  .more-panel, .theme-panel { left: auto; right: 0; }
+  .header-actions { width: 100%; flex-wrap: nowrap; justify-content: space-between; }
+  /* 分頁塞不下一整排時改成橫向捲動（手指可以直接拖著滑），而不是換行擠成兩排；
+     會員頭像和深淺色切換鈕在 .header-icons 裡，不屬於這個捲動區，所以位置不會被拖動影響。 */
+  .primary-nav {
+    justify-content: flex-start; flex: 1 1 auto; min-width: 0;
+    flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch;
+    scrollbar-width: none; -ms-overflow-style: none;
+  }
+  .primary-nav::-webkit-scrollbar { display: none; }
+  .nav-link { flex: 0 0 auto; white-space: nowrap; }
+  .more-menu { position: static; flex: 0 0 auto; }
+  .more-panel { left: auto; right: 0; }
+  .account-panel { right: 0; }
   .content { width: min(100% - 32px, 700px); padding-top: 24px; }
   .page-head { flex-direction: column; }
   .head-meta { align-items: flex-start; text-align: left; }

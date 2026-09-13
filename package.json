@@ -13,6 +13,7 @@
     "check:cash-dividends": "node --experimental-strip-types scripts/check-cash-dividends.ts",
     "check:corporate-events": "node --experimental-strip-types scripts/check-corporate-events.ts",
     "check:realized-pnl": "node --experimental-strip-types scripts/check-realized-pnl.ts",
+    "check:xirr": "node --experimental-strip-types scripts/check-xirr.ts",
     "check:snapshots": "node --experimental-strip-types scripts/check-snapshot-range.ts",
     "check:snapshot-attribution": "node --experimental-strip-types scripts/check-snapshot-attribution.ts",
     "check:export": "node --experimental-strip-types scripts/check-export.ts",
@@ -24,6 +25,7 @@
     "check:ai-preferences": "node --experimental-strip-types scripts/check-ai-preferences.ts",
     "check:ai-traceability": "node --experimental-strip-types scripts/check-ai-traceability.ts",
     "check:account": "node --experimental-strip-types scripts/check-account.ts",
+    "check:theme-preferences": "node --experimental-strip-types scripts/check-theme-preferences.ts",
     "check:journal": "node --experimental-strip-types scripts/check-journal.ts",
     "check:stock-detail": "node --experimental-strip-types scripts/check-stock-detail.ts",
     "check:news": "node --experimental-strip-types scripts/check-news.ts"
