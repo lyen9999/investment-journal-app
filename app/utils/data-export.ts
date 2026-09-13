@@ -179,6 +179,8 @@ export function buildReadableCsv(bundle: ExportBundle): string {
   for (const entry of bundle.data.journalEntries) {
     rows.push(readableCsvRow({
       type: '投資筆記',
+      market: marketLabel(entry.market),
+      symbol: entry.symbol,
       journalDate: entry.entry_date,
       content: entry.content,
       aiSummary: entry.ai_summary,

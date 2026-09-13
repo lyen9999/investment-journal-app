@@ -4,6 +4,7 @@ import { parseAssetSnapshotRow } from './asset-snapshots.ts'
 import type { ExportBundle, ExportRow } from './data-export.ts'
 import { normalizeGoalDraft } from './goals.ts'
 import { dateInTaipei, parsePortfolioState, replayTrades, validateInitialDate, type CashDividend, type CorporateEvent, type TransactionRecord } from './portfolio.ts'
+import { normalizeStockSelection } from './stock-detail.ts'
 import { parseWatchConditionRow } from './watch-conditions.ts'
 
 export interface ImportPreview {
@@ -412,6 +413,9 @@ function validateJournals(rows: ExportRow[]): void {
     validateDateOnly(row.entry_date, '投資筆記日期')
     if (typeof row.content !== 'string' || !row.content.trim()) throw new Error('投資筆記內容不可為空白。')
     if (row.ai_summary !== null && row.ai_summary !== undefined && (typeof row.ai_summary !== 'string' || row.ai_summary.trim().length > 240)) throw new Error('投資筆記 AI 整理內容無效。')
+    const hasMarket = row.market !== null && row.market !== undefined && String(row.market).trim() !== ''
+    const hasSymbol = row.symbol !== null && row.symbol !== undefined && String(row.symbol).trim() !== ''
+    if (hasMarket !== hasSymbol || (hasMarket && !normalizeStockSelection(row.market, row.symbol))) throw new Error('投資筆記關聯標的無效。')
     requireTimestamp(row.created_at, '投資筆記建立時間')
     requireTimestamp(row.updated_at, '投資筆記更新時間')
   }

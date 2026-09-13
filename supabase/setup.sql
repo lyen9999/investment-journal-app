@@ -3448,14 +3448,38 @@ alter table public.journal_entries
   add column if not exists ai_summary text;
 
 alter table public.journal_entries
+  add column if not exists market text;
+
+alter table public.journal_entries
+  add column if not exists symbol text;
+
+alter table public.journal_entries
   drop constraint if exists journal_entries_ai_summary_check;
 
 alter table public.journal_entries
   add constraint journal_entries_ai_summary_check
   check (ai_summary is null or char_length(trim(ai_summary)) between 1 and 240);
 
+alter table public.journal_entries
+  drop constraint if exists journal_entries_target_check;
+
+alter table public.journal_entries
+  add constraint journal_entries_target_check
+  check (
+    (market is null and symbol is null)
+    or (
+      market in ('TW', 'US')
+      and symbol is not null
+      and char_length(trim(symbol)) between 1 and 20
+      and trim(symbol) ~ '^[A-Za-z0-9.-]+$'
+    )
+  );
+
 create index if not exists journal_entries_user_date_idx
   on public.journal_entries (user_id, entry_date desc, created_at desc);
+
+create index if not exists journal_entries_user_target_date_idx
+  on public.journal_entries (user_id, market, symbol, entry_date desc, created_at desc);
 
 alter table public.journal_entries enable row level security;
 
@@ -4228,11 +4252,11 @@ begin
     generated_at timestamptz, created_at timestamptz, updated_at timestamptz
   );
 
-  insert into public.journal_entries (id, user_id, entry_date, content, ai_summary, created_at, updated_at)
-  select source.id, current_user_id, source.entry_date, source.content, source.ai_summary,
+  insert into public.journal_entries (id, user_id, entry_date, content, ai_summary, market, symbol, created_at, updated_at)
+  select source.id, current_user_id, source.entry_date, source.content, source.ai_summary, upper(trim(source.market)), upper(trim(source.symbol)),
     coalesce(source.created_at, now()), coalesce(source.updated_at, now())
   from jsonb_to_recordset(p_backup->'data'->'journalEntries') as source(
-    id uuid, entry_date date, content text, ai_summary text, created_at timestamptz, updated_at timestamptz
+    id uuid, entry_date date, content text, ai_summary text, market text, symbol text, created_at timestamptz, updated_at timestamptz
   );
 
   return jsonb_build_object(

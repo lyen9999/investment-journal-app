@@ -97,7 +97,16 @@ const backup = buildExportBundle({
   dailyAssetSnapshots: [],
   dailyDataStatus: [],
   dailyAiConclusions: [],
-  journalEntries: [],
+  journalEntries: [{
+    id: '00000000-0000-4000-8000-000000000019',
+    entry_date: '2026-09-10',
+    content: '記下 2330 的觀察。',
+    ai_summary: null,
+    market: 'TW',
+    symbol: '2330',
+    created_at: '2026-09-10T03:00:00.000Z',
+    updated_at: '2026-09-10T03:00:00.000Z',
+  }],
 }, '2026-09-11T01:00:00.000Z')
 
 const parsed = parseImportBackup(backup, userId, now)
@@ -107,6 +116,7 @@ assert.equal(parsed.preview.cashDividendCount, 1)
 assert.equal(parsed.preview.corporateEventCount, 1)
 assert.equal(parsed.preview.baselineVersionCount, 1)
 assert.equal(parsed.preview.ledgerSnapshotCount, 1)
+assert.equal(parsed.preview.journalCount, 1)
 
 const invalidCost = structuredClone(backup)
 invalidCost.data.trades[0].fee = '-1'
@@ -115,6 +125,10 @@ assert.throws(() => parseImportBackup(invalidCost, userId, now), /交易手續�
 const invalidDividend = structuredClone(backup)
 invalidDividend.data.cashDividends[0].amount = '0'
 assert.throws(() => parseImportBackup(invalidDividend, userId, now), /現金股利金額必須大於 0/)
+
+const invalidJournalTarget = structuredClone(backup)
+invalidJournalTarget.data.journalEntries[0].symbol = null
+assert.throws(() => parseImportBackup(invalidJournalTarget, userId, now), /投資筆記關聯標的無效/)
 
 const legacyBackup = structuredClone(backup)
 delete legacyBackup.data.cashDividends
