@@ -1,4 +1,5 @@
 import { isUuid } from './account.ts'
+import { parseTodayConclusionDetails } from './ai-conclusion.ts'
 import { parseAssetSnapshotRow } from './asset-snapshots.ts'
 import type { ExportBundle, ExportRow } from './data-export.ts'
 import { normalizeGoalDraft } from './goals.ts'
@@ -394,6 +395,11 @@ function validateConclusions(rows: ExportRow[]): void {
     validateDateOnly(row.conclusion_date, '每日 AI 結論日期')
     if (typeof row.conclusion !== 'string' || !row.conclusion.trim() || row.conclusion.trim().length > 2000) throw new Error('每日 AI 結論內容無效。')
     if (!Array.isArray(row.details) || (row.source !== 'daily_batch' && row.source !== 'manual')) throw new Error('每日 AI 結論格式無效。')
+    try {
+      parseTodayConclusionDetails(row.details)
+    } catch {
+      throw new Error('每日 AI 結論細節格式無效。')
+    }
     requireTimestamp(row.generated_at, '每日 AI 結論生成時間')
     requireTimestamp(row.created_at, '每日 AI 結論建立時間')
     requireTimestamp(row.updated_at, '每日 AI 結論更新時間')

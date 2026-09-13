@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, shallowRef, watch
 import type { User } from '@supabase/supabase-js'
 import AccountPanel from './components/account/AccountPanel.vue'
 import AiPreferences from './components/account/AiPreferences.vue'
+import AiConclusionTrace from './components/ai/AiConclusionTrace.vue'
 import DataExportPanel from './components/account/DataExportPanel.vue'
 import DataImportPanel from './components/account/DataImportPanel.vue'
 import QuoteSourcePreferences from './components/account/QuoteSourcePreferences.vue'
@@ -95,10 +96,13 @@ import {
   type SavedLayout,
 } from './utils/layouts'
 import {
+  calculateWatchMetrics,
   evaluateWatchCondition,
+  needsTechnicalData,
   normalizeWatchConditionDraft,
   parseWatchConditionRow,
   toWatchConditionInsertFields,
+  valuesForWatchRules,
 } from './utils/watch-conditions'
 import type {
   Currency,
@@ -115,8 +119,15 @@ import type {
 } from './utils/portfolio'
 import type { Goal, GoalDraft } from './utils/goals'
 import type { AssetSnapshot } from './utils/asset-snapshots'
-import type { WatchCondition, WatchConditionDraft } from './utils/watch-conditions'
+import type {
+  WatchCondition,
+  WatchConditionDraft,
+  WatchConditionDraftInput,
+  WatchConditionObservation,
+} from './utils/watch-conditions'
+import type { TechnicalSeries } from './utils/technical-analysis'
 import type { AccountSummary } from './utils/account'
+import { parseTodayConclusionDetails, type TodayConclusionDetail, type TodayConclusionSourceRef } from './utils/ai-conclusion'
 
 interface JournalEntry {
   id: string
@@ -129,12 +140,20 @@ interface JournalEntry {
 
 interface TodayConclusion {
   conclusion: string
-  details: string[]
+  details: TodayConclusionDetail[]
   generatedAt: string
   format: 'paragraph' | 'bullets'
   usedJournalEntryIds: string[]
   conclusionDate?: string
   source?: 'daily_batch' | 'manual' | 'live'
+}
+
+interface TodayConclusionApiResponse {
+  conclusion: string
+  details: unknown
+  generatedAt: string
+  format: 'paragraph' | 'bullets'
+  journalEntryIds?: unknown
 }
 
 type DailyDataStatusValue = 'pending' | 'success' | 'partial' | 'failed' | 'skipped'
@@ -267,7 +286,7 @@ function parseLedgerMutation(value: unknown): LedgerMutation {
   }
 }
 
-const watchConditionSelect = 'id, market, symbol, target_type, condition_type, threshold, enabled, evaluation_state, lifecycle_state, last_value, last_data_date, triggered_at, ended_at, viewed_at, created_at, updated_at'
+const watchConditionSelect = 'id, market, symbol, target_type, condition_type, threshold, definition, trigger_mode, frequency, enabled, evaluation_state, lifecycle_state, last_value, last_observation, last_data_date, triggered_at, ended_at, viewed_at, created_at, updated_at'
 const assetSnapshotSelect = 'id, snapshot_date, base_currency, usd_to_twd, exchange_rate_date, exchange_rate_source, total_value, total_unrealized_pnl, stock_value, cash_value, source, change_breakdown, created_at'
 
 useHead({
@@ -339,10 +358,14 @@ const demoWatchConditions: WatchCondition[] = [
     targetType: 'holding',
     conditionType: 'price_below',
     threshold: 1_000,
+    rules: [{ type: 'price', comparator: 'below', threshold: 1_000 }],
+    triggerMode: 'crossing',
+    frequency: 'periodic',
     enabled: true,
     evaluationState: 'attention',
     lifecycleState: 'active',
     lastValue: 982,
+    lastObservation: [982],
     lastDataDate: '2026-08-17',
     triggeredAt: '2026-08-17T08:00:00.000Z',
     endedAt: null,
@@ -357,10 +380,14 @@ const demoWatchConditions: WatchCondition[] = [
     targetType: 'holding',
     conditionType: 'price_above',
     threshold: 140,
+    rules: [{ type: 'price', comparator: 'above', threshold: 140 }],
+    triggerMode: 'crossing',
+    frequency: 'periodic',
     enabled: true,
     evaluationState: 'normal',
     lifecycleState: 'active',
     lastValue: 147.6,
+    lastObservation: [147.6],
     lastDataDate: '2026-08-17',
     triggeredAt: null,
     endedAt: null,
@@ -373,8 +400,14 @@ const demoWatchConditions: WatchCondition[] = [
 const defaultTodayConclusion: TodayConclusion = {
   conclusion: '登入後，這裡會根據你的投資資料，整理一段今天的結論。',
   details: [
-    '這段結論只根據目前載入的投資組合和行情資料。',
-    '它不替你下買賣決定，你可以把它當成今天的資料整理。',
+    {
+      text: '這段結論只根據目前載入的投資組合和行情資料。',
+      sourceRefs: [{ sourceType: 'portfolio', sourceId: 'portfolio-details', displayLabel: '示範投資配置明細' }],
+    },
+    {
+      text: '它不替你下買賣決定，你可以把它當成今天的資料整理。',
+      sourceRefs: [{ sourceType: 'portfolio', sourceId: 'portfolio-details', displayLabel: '示範投資配置明細' }],
+    },
   ],
   generatedAt: '',
   format: 'paragraph',
@@ -1274,6 +1307,35 @@ function openHoldingDetail(market: Market, symbol: string): void {
   selectedHoldingKey.value = holdingKey(market, symbol)
 }
 
+function scrollToTodayConclusionSource(id: string): void {
+  void nextTick(() => {
+    const element = document.getElementById(id)
+    if (!element) return
+    element.scrollIntoView({
+      behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+      block: 'start',
+    })
+  })
+}
+
+function openTodayConclusionSource(source: TodayConclusionSourceRef): void {
+  if (source.sourceType === 'journal_note') {
+    selectedHoldingKey.value = null
+    scrollToTodayConclusionSource(`journal-entry-${source.sourceId}`)
+    return
+  }
+
+  const holding = /^holding:(TW|US):([A-Z0-9._-]{1,20})$/u.exec(source.sourceId)
+  if (holding) {
+    openHoldingDetail(holding[1] as Market, holding[2])
+    scrollToTodayConclusionSource(holdingDetailId(holding[1] as Market, holding[2]))
+    return
+  }
+
+  selectedHoldingKey.value = null
+  scrollToTodayConclusionSource(source.sourceId === 'portfolio-cash-details' ? 'portfolio-cash-details' : 'portfolio-details')
+}
+
 function closeHoldingDetail(): void {
   selectedHoldingKey.value = null
 }
@@ -1556,6 +1618,65 @@ function pricesForPortfolio(state: PortfolioState): Record<string, number> {
   return prices
 }
 
+async function loadWatchTechnicalSeries(
+  conditions: WatchCondition[],
+): Promise<Record<string, TechnicalSeries>> {
+  const keys = [...new Set(
+    conditions
+      .filter(needsTechnicalData)
+      .map((condition) => holdingKey(condition.market, condition.symbol)),
+  )]
+  const seriesByKey: Record<string, TechnicalSeries> = {}
+
+  for (let index = 0; index < keys.length; index += 3) {
+    const batch = keys.slice(index, index + 3)
+    try {
+      const data = await $fetch<{
+        series?: TechnicalSeries[]
+      }>('/api/technical-analysis', {
+        query: { symbols: batch.join(','), range: '1y' },
+      })
+      for (const series of data.series ?? []) seriesByKey[series.key] = series
+    } catch {
+      watchError.value = '部分技術資料目前讀不到，相關條件先顯示「尚未判定」。'
+    }
+  }
+
+  return seriesByKey
+}
+
+function watchObservation(
+  condition: WatchCondition,
+  prices: Record<string, number>,
+  dataDates: Record<string, string>,
+  technicalSeries: Record<string, TechnicalSeries>,
+  evaluatedAt: string,
+): WatchConditionObservation {
+  const key = holdingKey(condition.market, condition.symbol)
+  const timeZone = condition.market === 'US' ? 'America/New_York' : 'Asia/Taipei'
+  if (needsTechnicalData(condition)) {
+    const series = technicalSeries[key]
+    const metrics = series ? calculateWatchMetrics(series.bars) : null
+    const values = metrics ? valuesForWatchRules(condition.rules, metrics) : condition.rules.map(() => null)
+    return {
+      values,
+      dataDate: series?.dataDate ?? null,
+      evaluatedAt,
+      available: Boolean(metrics && series?.dataDate && !isDailyDataStale(series.dataDate, { timeZone })),
+    }
+  }
+
+  const value = prices[key]
+  const dataDate = dataDates[key]
+  return {
+    value,
+    values: condition.rules.map(() => value ?? null),
+    dataDate: dataDate ?? null,
+    evaluatedAt,
+    available: value !== undefined && dataDate !== undefined && !isDailyDataStale(dataDate, { timeZone }),
+  }
+}
+
 async function evaluateWatchConditions(
   prices: Record<string, number>,
   dataDates: Record<string, string>,
@@ -1567,19 +1688,17 @@ async function evaluateWatchConditions(
   watchError.value = ''
 
   try {
+    const technicalSeries = await loadWatchTechnicalSeries(watchConditions.value)
     for (const condition of watchConditions.value) {
       if (!condition.enabled) continue
 
-      const key = holdingKey(condition.market, condition.symbol)
-      const value = prices[key]
-      const dataDate = dataDates[key]
-      if (value === undefined || dataDate === undefined) continue
-
-      const evaluation = evaluateWatchCondition(condition, {
-        value,
-        dataDate,
+      const evaluation = evaluateWatchCondition(condition, watchObservation(
+        condition,
+        prices,
+        dataDates,
+        technicalSeries,
         evaluatedAt,
-      })
+      ))
       if (evaluation.next === condition) continue
 
       const { data, error } = await supabase
@@ -1588,6 +1707,7 @@ async function evaluateWatchConditions(
           evaluation_state: evaluation.next.evaluationState,
           lifecycle_state: evaluation.next.lifecycleState,
           last_value: evaluation.next.lastValue,
+          last_observation: evaluation.next.lastObservation,
           last_data_date: evaluation.next.lastDataDate,
           triggered_at: evaluation.next.triggeredAt,
           ended_at: evaluation.next.endedAt,
@@ -1610,8 +1730,8 @@ async function evaluateWatchConditions(
 
     if (triggeredSymbols.length > 0) {
       watchSuccess.value = triggeredSymbols.length === 1
-        ? `${triggeredSymbols[0]} 的價格條件已到，回「需要留意」看看。`
-        : `${triggeredSymbols.length} 個價格條件已到，回「需要留意」看看。`
+        ? `${triggeredSymbols[0]} 的留意條件已成立，回「需要留意」看看。`
+        : `${triggeredSymbols.length} 個留意條件已成立，回「需要留意」看看。`
     }
   } catch (error) {
     watchError.value = error instanceof Error ? error.message : '需要留意的條件目前無法更新'
@@ -1946,7 +2066,7 @@ async function loadTodayConclusion(): Promise<void> {
 
   try {
     const headers = await aiRequestHeaders()
-    const data = await $fetch<TodayConclusion>('/api/ai/today-conclusion', {
+    const data = await $fetch<TodayConclusionApiResponse>('/api/ai/today-conclusion', {
       method: 'POST',
       headers,
       body: {
@@ -1958,7 +2078,16 @@ async function loadTodayConclusion(): Promise<void> {
         },
       },
     })
-    todayConclusion.value = { ...data, source: 'live' }
+    todayConclusion.value = {
+      conclusion: data.conclusion,
+      details: parseTodayConclusionDetails(data.details),
+      generatedAt: data.generatedAt,
+      format: data.format === 'bullets' ? 'bullets' : 'paragraph',
+      usedJournalEntryIds: Array.isArray(data.journalEntryIds)
+        ? data.journalEntryIds.filter((id): id is string => typeof id === 'string').slice(0, 8)
+        : [],
+      source: 'live',
+    }
   } catch {
     todayConclusionError.value = 'AI 今日結論目前整理不了，先顯示資料狀態。'
   } finally {
@@ -2016,9 +2145,6 @@ async function loadDailyBatchState(userId: string): Promise<void> {
       : null
 
     const saved = conclusionResult.data?.[0]
-    const details = Array.isArray(saved?.details)
-      ? saved.details.filter((detail): detail is string => typeof detail === 'string').slice(0, 8)
-      : []
     if (resolvePortfolioAiPreferences(aiPreferences.value).length === 'off') {
       todayConclusion.value = { ...disabledTodayConclusion }
       return
@@ -2026,7 +2152,7 @@ async function loadDailyBatchState(userId: string): Promise<void> {
     if (saved && typeof saved.conclusion === 'string' && saved.conclusion.trim() && typeof saved.generated_at === 'string') {
       todayConclusion.value = {
         conclusion: saved.conclusion,
-        details,
+        details: parseTodayConclusionDetails(saved.details),
         generatedAt: saved.generated_at,
         format: saved.summary_format === 'bullets' ? 'bullets' : 'paragraph',
         usedJournalEntryIds: Array.isArray(saved.journal_entry_ids)
@@ -2492,7 +2618,7 @@ function cancelWatchForm(): void {
   watchError.value = ''
 }
 
-async function saveWatchCondition(draft: WatchConditionDraft): Promise<void> {
+async function saveWatchCondition(draft: WatchConditionDraftInput): Promise<void> {
   watchError.value = ''
   watchSuccess.value = ''
 
@@ -4033,15 +4159,11 @@ onUnmounted(() => {
           <p v-else-if="dailyDataStatus?.message" class="summary-note summary-warning" role="status">{{ dailyDataStatus.message }}</p>
           <p v-else-if="todayConclusionError || todayConclusionFreshnessMessage" class="summary-note summary-warning" role="status">{{ todayConclusionError || todayConclusionFreshnessMessage }}</p>
           <p v-else class="summary-note">這裡只整理目前有的資料；要不要交易，由你自己決定。</p>
-          <details v-if="todayConclusion.details.length > 0" class="summary-details">
-            <summary>看完整整理</summary>
-            <ul v-if="todayConclusion.format === 'bullets'">
-              <li v-for="detail in todayConclusion.details" :key="detail">{{ detail }}</li>
-            </ul>
-            <div v-else class="summary-paragraphs">
-              <p v-for="detail in todayConclusion.details" :key="detail">{{ detail }}</p>
-            </div>
-          </details>
+          <AiConclusionTrace
+            :details="todayConclusion.details"
+            :format="todayConclusion.format"
+            @open-source="openTodayConclusionSource"
+          />
           <details v-if="todayConclusion.usedJournalEntryIds.length > 0" class="summary-details">
             <summary>本次使用的投資筆記（{{ todayConclusion.usedJournalEntryIds.length }} 則）</summary>
             <ul>
@@ -4244,7 +4366,7 @@ onUnmounted(() => {
             </template>
 
             <template v-else>
-            <div class="stock-detail">
+            <div :id="holdingDetailId(selectedHolding.market, selectedHolding.symbol)" class="stock-detail">
               <button class="back-link" type="button" @click="closeHoldingDetail">返回我的投資</button>
               <p class="page-kicker">{{ selectedHolding.market === 'TW' ? '台股 TW' : '美股 US' }}</p>
               <h2 class="stock-detail-title">{{ selectedHolding.symbol }} {{ holdingNames[holdingKey(selectedHolding.market, selectedHolding.symbol)] ?? '' }}</h2>
@@ -4575,7 +4697,7 @@ onUnmounted(() => {
           <p v-if="journalSuccess" class="form-message form-message-success" role="status">{{ journalSuccess }}</p>
 
           <div v-if="journalEntries.length > 0" class="journal-list">
-            <article v-for="entry in journalEntries" :key="entry.id" class="journal-entry">
+            <article :id="`journal-entry-${entry.id}`" v-for="entry in journalEntries" :key="entry.id" class="journal-entry">
               <div class="journal-entry-head">
                 <time :datetime="entry.entryDate">{{ formatJournalDate(entry.entryDate) }}</time>
                 <span>更新於 {{ formatTransactionDate(entry.updatedAt) }}</span>

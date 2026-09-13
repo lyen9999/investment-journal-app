@@ -301,5 +301,11 @@ function targetTypeLabel(value: unknown): unknown {
 }
 
 function conditionTypeLabel(value: unknown): unknown {
-  return value === 'price_above' ? '價格高於' : value === 'price_below' ? '價格低於' : value
+  return value === 'price_above'
+    ? '價格高於'
+    : value === 'price_below'
+      ? '價格低於'
+      : value === 'compound'
+        ? '複合條件'
+        : value
 }

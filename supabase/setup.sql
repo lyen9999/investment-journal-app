@@ -2803,12 +2803,16 @@ create table if not exists public.watch_conditions (
   market text not null check (market in ('TW', 'US')),
   symbol text not null check (char_length(trim(symbol)) between 1 and 20),
   target_type text not null default 'holding' check (target_type in ('holding', 'watching')),
-  condition_type text not null check (condition_type in ('price_above', 'price_below')),
-  threshold numeric(20, 4) not null check (threshold > 0),
+  condition_type text not null check (condition_type in ('price_above', 'price_below', 'compound')),
+  threshold numeric(20, 4) not null,
+  definition jsonb,
+  trigger_mode text not null default 'crossing' check (trigger_mode in ('crossing', 'currently_met')),
+  frequency text not null default 'periodic' check (frequency in ('once', 'periodic')),
   enabled boolean not null default true,
-  evaluation_state text not null default 'normal' check (evaluation_state in ('normal', 'attention')),
+  evaluation_state text not null default 'normal' check (evaluation_state in ('normal', 'attention', 'undetermined')),
   lifecycle_state text not null default 'active' check (lifecycle_state in ('active', 'ended')),
-  last_value numeric(20, 4) check (last_value is null or last_value > 0),
+  last_value numeric(20, 4),
+  last_observation jsonb,
   last_data_date date,
   triggered_at timestamptz,
   ended_at timestamptz,
@@ -2816,6 +2820,51 @@ create table if not exists public.watch_conditions (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+alter table public.watch_conditions
+  add column if not exists definition jsonb,
+  add column if not exists trigger_mode text not null default 'crossing',
+  add column if not exists frequency text not null default 'periodic',
+  add column if not exists last_observation jsonb;
+
+alter table public.watch_conditions drop constraint if exists watch_conditions_threshold_check;
+alter table public.watch_conditions drop constraint if exists watch_conditions_last_value_check;
+alter table public.watch_conditions
+  add constraint watch_conditions_threshold_check
+  check (condition_type = 'compound' or threshold > 0);
+
+alter table public.watch_conditions drop constraint if exists watch_conditions_condition_type_check;
+alter table public.watch_conditions
+  add constraint watch_conditions_condition_type_check
+  check (condition_type in ('price_above', 'price_below', 'compound'));
+alter table public.watch_conditions drop constraint if exists watch_conditions_trigger_mode_check;
+alter table public.watch_conditions
+  add constraint watch_conditions_trigger_mode_check
+  check (trigger_mode in ('crossing', 'currently_met'));
+alter table public.watch_conditions drop constraint if exists watch_conditions_frequency_check;
+alter table public.watch_conditions
+  add constraint watch_conditions_frequency_check
+  check (frequency in ('once', 'periodic'));
+alter table public.watch_conditions drop constraint if exists watch_conditions_evaluation_state_check;
+alter table public.watch_conditions
+  add constraint watch_conditions_evaluation_state_check
+  check (evaluation_state in ('normal', 'attention', 'undetermined'));
+alter table public.watch_conditions drop constraint if exists watch_conditions_definition_check;
+alter table public.watch_conditions
+  add constraint watch_conditions_definition_check
+  check (
+    definition is null
+    or (
+      jsonb_typeof(definition) = 'object'
+      and (
+        definition->'rules' is null
+        or (
+          jsonb_typeof(definition->'rules') = 'array'
+          and jsonb_array_length(definition->'rules') between 1 and 3
+        )
+      )
+    )
+  );
 
 create index if not exists watch_conditions_user_state_idx
   on public.watch_conditions (user_id, enabled, lifecycle_state, last_data_date desc);
@@ -4117,18 +4166,21 @@ begin
   );
 
   insert into public.watch_conditions (
-    id, user_id, market, symbol, target_type, condition_type, threshold, enabled,
-    evaluation_state, lifecycle_state, last_value, last_data_date, triggered_at,
+    id, user_id, market, symbol, target_type, condition_type, threshold, definition,
+    trigger_mode, frequency, enabled, evaluation_state, lifecycle_state, last_value,
+    last_observation, last_data_date, triggered_at,
     ended_at, viewed_at, created_at, updated_at
   )
   select source.id, current_user_id, source.market, upper(trim(source.symbol)), source.target_type,
-    source.condition_type, source.threshold, source.enabled, source.evaluation_state,
-    source.lifecycle_state, source.last_value, source.last_data_date, source.triggered_at,
+    source.condition_type, source.threshold, source.definition, coalesce(source.trigger_mode, 'crossing'),
+    coalesce(source.frequency, 'periodic'), source.enabled, source.evaluation_state,
+    source.lifecycle_state, source.last_value, source.last_observation, source.last_data_date, source.triggered_at,
     source.ended_at, source.viewed_at, coalesce(source.created_at, now()), coalesce(source.updated_at, now())
   from jsonb_to_recordset(p_backup->'data'->'watchConditions') as source(
     id uuid, market text, symbol text, target_type text, condition_type text, threshold numeric,
-    enabled boolean, evaluation_state text, lifecycle_state text, last_value numeric,
-    last_data_date date, triggered_at timestamptz, ended_at timestamptz, viewed_at timestamptz,
+    definition jsonb, trigger_mode text, frequency text, enabled boolean, evaluation_state text,
+    lifecycle_state text, last_value numeric, last_observation jsonb, last_data_date date,
+    triggered_at timestamptz, ended_at timestamptz, viewed_at timestamptz,
     created_at timestamptz, updated_at timestamptz
   );
 
