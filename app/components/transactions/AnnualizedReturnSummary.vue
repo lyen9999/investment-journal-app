@@ -11,7 +11,8 @@ function currencyLabel(currency: Currency): string {
 }
 
 function formatMoney(value: number, currency: Currency): string {
-  return `${currency === 'TWD' ? 'NT$' : 'US$'} ${Math.abs(value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  const sign = value < 0 ? '-' : ''
+  return `${sign}${currency === 'TWD' ? 'NT$' : 'US$'} ${Math.abs(value).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 }
 
 function formatPercent(value: number): string {
@@ -38,7 +39,7 @@ const hasFlows = computed(() => (props.report?.cashFlows.length ?? 0) > 0)
     </div>
     <p class="annualized-return-intro">用每一筆買進、賣出、股利和目前市值算出的現金流，反推投入資金的年化報酬率；帳上待用的現金不計入。</p>
 
-    <p v-if="!report || !hasFlows" class="transaction-empty-copy">尚無足夠的交易紀錄，暫無法計算年化報酬。</p>
+    <p v-if="!report || !hasFlows" class="transaction-empty-copy">尚無足夠的交易紀錄，或缺少最新匯率，暫無法計算年化報酬。</p>
     <template v-else>
       <div class="annualized-return-metric">
         <span class="annualized-return-label">{{ currencyLabel(report.displayCurrency) }} 換算・年化報酬率（XIRR）</span>
@@ -48,7 +49,7 @@ const hasFlows = computed(() => (props.report?.cashFlows.length ?? 0) > 0)
 
       <dl class="annualized-return-details">
         <div><dt>累積投入成本</dt><dd>{{ formatMoney(report.investedCost, report.displayCurrency) }}</dd></div>
-        <div><dt>賣出收回金額</dt><dd>{{ formatMoney(report.proceeds, report.displayCurrency) }}</dd></div>
+        <div><dt>賣出收回金額</dt><dd :class="report.proceeds < 0 ? 'is-negative' : ''">{{ formatMoney(report.proceeds, report.displayCurrency) }}</dd></div>
         <div><dt>股利收入</dt><dd>{{ formatMoney(report.dividendIncome, report.displayCurrency) }}</dd></div>
         <div><dt>目前持股市值</dt><dd>{{ formatMoney(report.currentValue, report.displayCurrency) }}</dd></div>
       </dl>

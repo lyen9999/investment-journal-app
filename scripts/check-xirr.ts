@@ -97,6 +97,45 @@ assert.equal(report.currentValue, 900)
 assert.equal(report.cashFlows.length, 5) // buy, sell, dividend, ex-div cash, terminal value
 assert.ok(report.xirr !== null)
 
+// A sell whose fixed fee+tax exceed its gross proceeds nets negative — the
+// accumulation must preserve that sign rather than silently treating it as a
+// positive amount recovered (the display layer is responsible for showing
+// the sign, not for the accumulation to hide it).
+const lossyReport = calculateInvestmentReturn(
+  emptyPortfolio(),
+  [
+    { id: 'buy-lossy', side: 'buy', market: 'TW', symbol: '0050', quantity: 1, price: 0.05, fee: 0, tax: 0, currency: 'TWD', occurredAt: '2025-01-01T00:00:00.000Z', createdAt: '2025-01-01T00:00:00.000Z', status: 'active' },
+    { id: 'sell-lossy', side: 'sell', market: 'TW', symbol: '0050', quantity: 1, price: 0.01, fee: 5, tax: 5, currency: 'TWD', occurredAt: '2025-06-01T00:00:00.000Z', createdAt: '2025-06-01T00:00:00.000Z', status: 'active' },
+  ],
+  [],
+  [],
+  '2025-01-01T00:00:00.000Z',
+  0,
+  '2026-01-01T00:00:00.000Z',
+  { displayCurrency: 'TWD', usdToTwd: 32 },
+)
+assert.equal(lossyReport.proceeds, -9.99) // 1 * 0.01 - 5 - 5, kept negative
+
+// Baseline holdings carried into the report's invested cost, converted at the
+// given rate — the currency-conversion path this exercises is the same one
+// used for historical foreign-currency flows.
+const baselinePortfolio = {
+  ...emptyPortfolio(),
+  holdings: [{ market: 'US' as const, symbol: 'VOO', quantity: 2, averageCost: 100, currency: 'USD' as const }],
+}
+const baselineReport = calculateInvestmentReturn(
+  baselinePortfolio,
+  [],
+  [],
+  [],
+  '2025-01-01T00:00:00.000Z',
+  7_000,
+  '2026-01-01T00:00:00.000Z',
+  { displayCurrency: 'TWD', usdToTwd: 32 },
+)
+assert.equal(baselineReport.investedCost, 6_400) // 2 * 100 USD * 32
+assert.equal(baselineReport.cashFlows.length, 2) // baseline outlay + terminal value
+
 // No baseline holdings and nothing invested at all resolves to no flows / no solvable rate.
 const emptyReport = calculateInvestmentReturn(
   emptyPortfolio(),

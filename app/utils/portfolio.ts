@@ -163,10 +163,7 @@ export interface PortfolioSummaryOptions {
   usdToTwd: number
 }
 
-export interface PortfolioReturnOptions {
-  displayCurrency: Currency
-  usdToTwd: number
-}
+export type PortfolioReturnOptions = Omit<PortfolioSummaryOptions, 'prices'>
 
 export interface CalculatedHolding extends Holding {
   currentPrice: number

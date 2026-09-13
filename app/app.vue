@@ -84,11 +84,13 @@ import {
 } from './utils/quote-sources'
 import {
   createDefaultThemePreference,
+  isThemePreference,
   normalizeThemePreference,
   type ThemePreference,
 } from './utils/theme-preferences'
 import { useMarketBackground } from './composables/useMarketBackground'
 import { useStockDetail } from './composables/useStockDetail'
+import { useCloudPreference, useSyncStatus, type CloudPreferenceHandlers } from './composables/useCloudPreference'
 import {
   cloneLayoutConfig,
   createDefaultLayouts,
@@ -467,6 +469,7 @@ const currentUser = shallowRef<User | null>(null)
 const accountProfile = shallowRef<AccountSummary | null>(null)
 const accountLoading = shallowRef(false)
 const isAdmin = computed(() => accountProfile.value?.role === 'admin' && accountProfile.value.status === 'active')
+const isAccountActive = computed(() => Boolean(currentUser.value && accountProfile.value?.status === 'active'))
 const portfolioId = shallowRef<string | null>(null)
 const authLoading = shallowRef(true)
 const authError = shallowRef('')
@@ -478,18 +481,24 @@ const quoteDataDates = shallowRef<Record<string, string>>({})
 const quoteSources = shallowRef<Record<string, string>>({})
 const quoteSourceKeys = shallowRef<Record<string, QuoteSourceKey>>({})
 const quoteStatuses = shallowRef<Record<string, 'available' | 'unavailable'>>({})
-const quoteSourcePreferences = shallowRef<QuoteSourcePreferenceState>(createDefaultQuoteSourcePreferences())
-const quoteSourcePreferenceLoading = shallowRef(false)
-const quoteSourcePreferenceSaving = shallowRef(false)
-const quoteSourcePreferencePersistence = shallowRef<'local' | 'cloud'>('local')
-const quoteSourcePreferenceMessage = shallowRef('')
-const quoteSourcePreferenceError = shallowRef('')
-const aiPreferences = shallowRef<AiPreferenceState>(createDefaultAiPreferences())
-const aiPreferenceLoading = shallowRef(false)
-const aiPreferenceSaving = shallowRef(false)
-const aiPreferencePersistence = shallowRef<'local' | 'cloud'>('local')
-const aiPreferenceMessage = shallowRef('')
-const aiPreferenceError = shallowRef('')
+const quoteSourcePreferenceState = useCloudPreference<QuoteSourcePreferenceState>(createDefaultQuoteSourcePreferences)
+const {
+  value: quoteSourcePreferences,
+  loading: quoteSourcePreferenceLoading,
+  saving: quoteSourcePreferenceSaving,
+  persistence: quoteSourcePreferencePersistence,
+  message: quoteSourcePreferenceMessage,
+  error: quoteSourcePreferenceError,
+} = quoteSourcePreferenceState
+const aiPreferenceState = useCloudPreference<AiPreferenceState>(createDefaultAiPreferences)
+const {
+  value: aiPreferences,
+  loading: aiPreferenceLoading,
+  saving: aiPreferenceSaving,
+  persistence: aiPreferencePersistence,
+  message: aiPreferenceMessage,
+  error: aiPreferenceError,
+} = aiPreferenceState
 const displayCurrency = shallowRef<Currency>('TWD')
 const savedDisplayCurrency = shallowRef<Currency>('TWD')
 const exchangeRate = shallowRef<ExchangeRateData | null>(null)
@@ -624,11 +633,13 @@ const defaultLayouts = createDefaultLayouts()
 const layoutCatalog = shallowRef<LayoutOption[]>(defaultLayouts)
 const activeLayoutId = shallowRef(defaultLayouts[0].id)
 const activeLayoutConfig = shallowRef<LayoutConfig>(cloneLayoutConfig(defaultLayouts[0].config))
-const layoutLoading = shallowRef(false)
-const layoutSaving = shallowRef(false)
-const layoutPersistence = shallowRef<'local' | 'cloud'>('local')
-const layoutMessage = shallowRef('')
-const layoutError = shallowRef('')
+const {
+  loading: layoutLoading,
+  saving: layoutSaving,
+  persistence: layoutPersistence,
+  message: layoutMessage,
+  error: layoutError,
+} = useSyncStatus()
 const isLayoutEditing = shallowRef(false)
 const draggedModule = shallowRef<ModuleKey | null>(null)
 const dropTargetModule = shallowRef<ModuleKey | null>(null)
@@ -655,201 +666,142 @@ const aiPreferenceStorageLabel = computed(() => aiPreferencePersistence.value ==
 const quoteSourcePreferenceStorageKey = (userId: string | null): string =>
   `investment-journal-quote-source-preferences${userId ? `-${userId}` : ''}`
 
-function cloneQuoteSourcePreferences(preferences: QuoteSourcePreferenceState): QuoteSourcePreferenceState {
-  return {
-    TW: [...preferences.TW],
-    US: [...preferences.US],
-  }
-}
-
-function readLocalQuoteSourcePreferences(userId: string | null): QuoteSourcePreferenceState {
-  try {
-    const raw = JSON.parse(window.localStorage.getItem(quoteSourcePreferenceStorageKey(userId)) ?? 'null')
-    return normalizeQuoteSourcePreferences(raw)
-  } catch {
-    return createDefaultQuoteSourcePreferences()
-  }
-}
-
-function persistLocalQuoteSourcePreferences(userId: string | null): void {
-  try {
-    window.localStorage.setItem(
-      quoteSourcePreferenceStorageKey(userId),
-      JSON.stringify(quoteSourcePreferences.value),
-    )
-  } catch {
-    // Keep the current preference in memory when local storage is unavailable.
-  }
-}
-
-function loadLocalQuoteSourcePreferences(userId: string | null): void {
-  quoteSourcePreferences.value = readLocalQuoteSourcePreferences(userId)
-  quoteSourcePreferencePersistence.value = 'local'
-  quoteSourcePreferenceMessage.value = ''
-  quoteSourcePreferenceError.value = ''
-}
-
-async function loadCloudQuoteSourcePreferences(userId: string): Promise<void> {
-  if (!supabase) {
-    loadLocalQuoteSourcePreferences(userId)
-    return
-  }
-
-  quoteSourcePreferenceLoading.value = true
-  quoteSourcePreferenceError.value = ''
-  try {
+const quoteSourcePreferenceHandlers: CloudPreferenceHandlers<QuoteSourcePreferenceState> = {
+  readLocal(userId) {
+    try {
+      const raw = JSON.parse(window.localStorage.getItem(quoteSourcePreferenceStorageKey(userId)) ?? 'null')
+      return normalizeQuoteSourcePreferences(raw)
+    } catch {
+      return createDefaultQuoteSourcePreferences()
+    }
+  },
+  persistLocal(userId, value) {
+    try {
+      window.localStorage.setItem(quoteSourcePreferenceStorageKey(userId), JSON.stringify(value))
+    } catch {
+      // Keep the current preference in memory when local storage is unavailable.
+    }
+  },
+  async readCloud(userId) {
+    if (!supabase) return null
     const { data, error } = await supabase
       .from('user_quote_preferences')
       .select('tw_source_order, us_source_order')
       .eq('user_id', userId)
       .maybeSingle()
     if (error) throw error
+    return data ? normalizeQuoteSourcePreferences(data) : null
+  },
+  async writeCloud(userId, value) {
+    if (!supabase) throw new Error('Supabase 尚未設定')
+    const { error } = await supabase
+      .from('user_quote_preferences')
+      .upsert({
+        user_id: userId,
+        tw_source_order: value.TW,
+        us_source_order: value.US,
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'user_id' })
+    if (error) throw error
+  },
+  isCloudAvailable: () => Boolean(supabase),
+}
 
-    const next = data
-      ? normalizeQuoteSourcePreferences(data)
-      : readLocalQuoteSourcePreferences(userId)
-    quoteSourcePreferences.value = next
-    persistLocalQuoteSourcePreferences(userId)
-    quoteSourcePreferencePersistence.value = 'cloud'
-  } catch {
-    const fallbackMessage = '雲端來源順序目前讀不到，先使用這台裝置的設定。'
-    loadLocalQuoteSourcePreferences(userId)
-    quoteSourcePreferenceError.value = fallbackMessage
-  } finally {
-    quoteSourcePreferenceLoading.value = false
-  }
+function loadLocalQuoteSourcePreferences(userId: string | null): void {
+  quoteSourcePreferenceState.loadLocal(quoteSourcePreferenceHandlers, userId)
+}
+
+async function loadCloudQuoteSourcePreferences(userId: string): Promise<void> {
+  await quoteSourcePreferenceState.loadCloud(
+    quoteSourcePreferenceHandlers,
+    userId,
+    '雲端來源順序目前讀不到，先使用這台裝置的設定。',
+  )
 }
 
 async function saveQuoteSourcePreferences(next: QuoteSourcePreferenceState): Promise<void> {
-  const normalized = normalizeQuoteSourcePreferences(next)
-  quoteSourcePreferences.value = cloneQuoteSourcePreferences(normalized)
-  persistLocalQuoteSourcePreferences(currentUser.value?.id ?? null)
-  quoteSourcePreferenceSaving.value = true
-  quoteSourcePreferenceMessage.value = ''
-  quoteSourcePreferenceError.value = ''
-
-  try {
-    if (quoteSourcePreferencePersistence.value === 'cloud' && supabase && currentUser.value) {
-      const { error } = await supabase
-        .from('user_quote_preferences')
-        .upsert({
-          user_id: currentUser.value.id,
-          tw_source_order: normalized.TW,
-          us_source_order: normalized.US,
-          updated_at: new Date().toISOString(),
-        }, { onConflict: 'user_id' })
-      if (error) throw error
-    } else {
-      quoteSourcePreferencePersistence.value = 'local'
-    }
-
-    quoteSourcePreferenceMessage.value = '行情來源順序已保存；只影響 fallback 順序。'
-    await loadMarketPrices(portfolio.value)
-  } catch {
-    quoteSourcePreferencePersistence.value = 'local'
-    quoteSourcePreferenceError.value = '雲端保存不了，已先保存在這台裝置；新順序仍會套用。'
-    await loadMarketPrices(portfolio.value)
-  } finally {
-    quoteSourcePreferenceSaving.value = false
-  }
+  await quoteSourcePreferenceState.save(
+    quoteSourcePreferenceHandlers,
+    currentUser.value?.id ?? null,
+    normalizeQuoteSourcePreferences(next),
+    {
+      success: '行情來源順序已保存；只影響 fallback 順序。',
+      error: '雲端保存不了，已先保存在這台裝置；新順序仍會套用。',
+    },
+  )
+  await loadMarketPrices(portfolio.value)
 }
 
 const aiPreferenceStorageKey = (userId: string | null): string =>
   `investment-journal-ai-preferences${userId ? `-${userId}` : ''}`
 
-function cloneAiPreferences(preferences: AiPreferenceState): AiPreferenceState {
-  return { ...preferences }
-}
-
-function readLocalAiPreferences(userId: string | null): AiPreferenceState {
-  try {
-    const raw = JSON.parse(window.localStorage.getItem(aiPreferenceStorageKey(userId)) ?? 'null')
-    return normalizeAiPreferences(raw)
-  } catch {
-    return createDefaultAiPreferences()
-  }
-}
-
-function persistLocalAiPreferences(userId: string | null): void {
-  try {
-    window.localStorage.setItem(aiPreferenceStorageKey(userId), JSON.stringify(aiPreferences.value))
-  } catch {
-    // Keep the current preference in memory when local storage is unavailable.
-  }
-}
-
-function loadLocalAiPreferences(userId: string | null): void {
-  aiPreferences.value = readLocalAiPreferences(userId)
-  aiPreferencePersistence.value = 'local'
-  aiPreferenceMessage.value = ''
-  aiPreferenceError.value = ''
-}
-
-async function loadCloudAiPreferences(userId: string): Promise<void> {
-  if (!supabase) {
-    loadLocalAiPreferences(userId)
-    return
-  }
-
-  aiPreferenceLoading.value = true
-  aiPreferenceError.value = ''
-  try {
+const aiPreferenceHandlers: CloudPreferenceHandlers<AiPreferenceState> = {
+  readLocal(userId) {
+    try {
+      const raw = JSON.parse(window.localStorage.getItem(aiPreferenceStorageKey(userId)) ?? 'null')
+      return normalizeAiPreferences(raw)
+    } catch {
+      return createDefaultAiPreferences()
+    }
+  },
+  persistLocal(userId, value) {
+    try {
+      window.localStorage.setItem(aiPreferenceStorageKey(userId), JSON.stringify(value))
+    } catch {
+      // Keep the current preference in memory when local storage is unavailable.
+    }
+  },
+  async readCloud(userId) {
+    if (!supabase) return null
     const { data, error } = await supabase
       .from('user_ai_preferences')
       .select('account_summary_level, account_summary_format, portfolio_summary_level, portfolio_summary_format, include_journal_notes')
       .eq('user_id', userId)
       .maybeSingle()
     if (error) throw error
+    return data ? normalizeAiPreferences(data) : null
+  },
+  async writeCloud(userId, value) {
+    if (!supabase) throw new Error('Supabase 尚未設定')
+    const { error } = await supabase
+      .from('user_ai_preferences')
+      .upsert({
+        user_id: userId,
+        account_summary_level: value.accountLength,
+        account_summary_format: value.accountFormat,
+        portfolio_summary_level: value.portfolioLength,
+        portfolio_summary_format: value.portfolioFormat,
+        include_journal_notes: value.includeJournalNotes,
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'user_id' })
+    if (error) throw error
+  },
+  isCloudAvailable: () => Boolean(supabase),
+}
 
-    aiPreferences.value = data
-      ? normalizeAiPreferences(data)
-      : readLocalAiPreferences(userId)
-    persistLocalAiPreferences(userId)
-    aiPreferencePersistence.value = 'cloud'
-  } catch {
-    const fallbackMessage = '雲端 AI 偏好目前讀不到，先使用這台裝置的設定。'
-    loadLocalAiPreferences(userId)
-    aiPreferenceError.value = fallbackMessage
-  } finally {
-    aiPreferenceLoading.value = false
-  }
+function loadLocalAiPreferences(userId: string | null): void {
+  aiPreferenceState.loadLocal(aiPreferenceHandlers, userId)
+}
+
+async function loadCloudAiPreferences(userId: string): Promise<void> {
+  await aiPreferenceState.loadCloud(
+    aiPreferenceHandlers,
+    userId,
+    '雲端 AI 偏好目前讀不到，先使用這台裝置的設定。',
+  )
 }
 
 async function saveAiPreferences(next: AiPreferenceState): Promise<void> {
-  const normalized = normalizeAiPreferences(next)
-  aiPreferences.value = cloneAiPreferences(normalized)
-  persistLocalAiPreferences(currentUser.value?.id ?? null)
-  aiPreferenceSaving.value = true
-  aiPreferenceMessage.value = ''
-  aiPreferenceError.value = ''
-
-  try {
-    if (aiPreferencePersistence.value === 'cloud' && supabase && currentUser.value) {
-      const { error } = await supabase
-        .from('user_ai_preferences')
-        .upsert({
-          user_id: currentUser.value.id,
-          account_summary_level: normalized.accountLength,
-          account_summary_format: normalized.accountFormat,
-          portfolio_summary_level: normalized.portfolioLength,
-          portfolio_summary_format: normalized.portfolioFormat,
-          include_journal_notes: normalized.includeJournalNotes,
-          updated_at: new Date().toISOString(),
-        }, { onConflict: 'user_id' })
-      if (error) throw error
-    } else {
-      aiPreferencePersistence.value = 'local'
-    }
-
-    aiPreferenceMessage.value = 'AI 偏好已保存；新的整理會依這些設定產生。'
-    await Promise.all([loadTodayConclusion(), loadNewsSummary()])
-  } catch {
-    aiPreferencePersistence.value = 'local'
-    aiPreferenceError.value = '雲端保存不了，已先保存在這台裝置；新設定仍會套用。'
-    await Promise.all([loadTodayConclusion(), loadNewsSummary()])
-  } finally {
-    aiPreferenceSaving.value = false
-  }
+  await aiPreferenceState.save(
+    aiPreferenceHandlers,
+    currentUser.value?.id ?? null,
+    normalizeAiPreferences(next),
+    {
+      success: 'AI 偏好已保存；新的整理會依這些設定產生。',
+      error: '雲端保存不了，已先保存在這台裝置；新設定仍會套用。',
+    },
+  )
+  await Promise.all([loadTodayConclusion(), loadNewsSummary()])
 }
 
 async function aiRequestHeaders(): Promise<Record<string, string>> {
@@ -1242,6 +1194,21 @@ const hasForeignCurrency = computed(() =>
   portfolio.value.cash.USD > 0 || portfolio.value.holdings.some((holding) => holding.currency === 'USD'),
 )
 
+// Unlike `hasForeignCurrency` (today's holdings/cash only), the annualized
+// return replays every historical trade, dividend, and corporate event, plus
+// the frozen baseline holdings — any of which can be USD-denominated even
+// after the current portfolio has gone back to all-TWD (e.g. a fully sold
+// US position). Falling back to `hasForeignCurrency` here would silently
+// convert those historical USD flows at 1:1 instead of refusing to compute.
+const hasHistoricalForeignCurrency = computed(() => {
+  if (hasForeignCurrency.value) return true
+  if (initialPortfolio.value?.holdings.some((holding) => holding.currency === 'USD')) return true
+  if (transactions.value.some((trade) => trade.currency === 'USD')) return true
+  if (cashDividends.value.some((dividend) => dividend.currency === 'USD')) return true
+  if (corporateEvents.value.some((event) => event.currency === 'USD')) return true
+  return false
+})
+
 const effectiveUsdToTwd = computed(() => exchangeRate.value?.usdToTwd ?? null)
 
 const quoteStaleKeys = computed(() => {
@@ -1327,6 +1294,9 @@ const investmentReturnReport = computed(() => {
   const summary = portfolioSummary.value
   if (!initialPortfolio.value || !summary) return null
 
+  const usdToTwd = effectiveUsdToTwd.value
+  if (hasHistoricalForeignCurrency.value && usdToTwd === null) return null
+
   return calculateInvestmentReturn(
     initialPortfolio.value,
     transactions.value,
@@ -1337,7 +1307,7 @@ const investmentReturnReport = computed(() => {
     new Date().toISOString(),
     {
       displayCurrency: summary.displayCurrency,
-      usdToTwd: effectiveUsdToTwd.value ?? 1,
+      usdToTwd: usdToTwd ?? 1,
     },
   )
 })
@@ -1406,12 +1376,15 @@ function openTodayConclusionSource(source: TodayConclusionSourceRef): void {
   scrollToTodayConclusionSource(source.sourceId === 'portfolio-cash-details' ? 'portfolio-cash-details' : 'portfolio-details')
 }
 
-const themePreference = shallowRef<ThemePreference>('system')
-const themePreferenceLoading = shallowRef(false)
-const themePreferenceSaving = shallowRef(false)
-const themePreferencePersistence = shallowRef<'local' | 'cloud'>('local')
-const themePreferenceMessage = shallowRef('')
-const themePreferenceError = shallowRef('')
+const themePreferenceState = useCloudPreference<ThemePreference>(createDefaultThemePreference)
+const {
+  value: themePreference,
+  loading: themePreferenceLoading,
+  saving: themePreferenceSaving,
+  persistence: themePreferencePersistence,
+  message: themePreferenceMessage,
+  error: themePreferenceError,
+} = themePreferenceState
 let themeMediaQuery: MediaQueryList | null = null
 
 const themePreferenceStorageLabel = computed(() => themePreferencePersistence.value === 'cloud' ? '登入後・雲端保存' : '目前裝置保存')
@@ -1442,19 +1415,30 @@ function handleSystemThemeChange(): void {
   if (themePreference.value === 'system') theme.value = resolveTheme('system')
 }
 
-function resetThemePreferenceToSystem(): void {
-  themePreference.value = createDefaultThemePreference()
-  applyThemeToDocument(themePreference.value)
-  themePreferencePersistence.value = 'local'
-  themePreferenceMessage.value = ''
-  themePreferenceError.value = ''
-}
+// Pre-account-sync visitors kept their choice under this single, global key.
+const LEGACY_THEME_STORAGE_KEY = 'investment-journal-theme'
+// Which signed-in user last resolved a theme on this device, so the next
+// mount can paint their real preference immediately instead of flashing the
+// system default while the session/cloud round-trip is still in flight.
+const LAST_THEME_USER_STORAGE_KEY = 'investment-journal-last-theme-user'
 
 const themePreferenceStorageKey = (userId: string): string => `investment-journal-theme-preference-${userId}`
 
 function readLocalThemePreference(userId: string): ThemePreference {
   try {
-    return normalizeThemePreference(window.localStorage.getItem(themePreferenceStorageKey(userId)))
+    const stored = window.localStorage.getItem(themePreferenceStorageKey(userId))
+    if (stored !== null) return normalizeThemePreference(stored)
+
+    // One-time migration: adopt whatever this device had saved through the
+    // old, pre-account header toggle rather than silently discarding it the
+    // first time this user's per-account preference loads.
+    const legacy = window.localStorage.getItem(LEGACY_THEME_STORAGE_KEY)
+    if (isThemePreference(legacy)) {
+      window.localStorage.setItem(themePreferenceStorageKey(userId), legacy)
+      window.localStorage.removeItem(LEGACY_THEME_STORAGE_KEY)
+      return legacy
+    }
+    return createDefaultThemePreference()
   } catch {
     return createDefaultThemePreference()
   }
@@ -1468,66 +1452,77 @@ function persistLocalThemePreference(userId: string, value: ThemePreference): vo
   }
 }
 
-async function loadCloudThemePreference(userId: string): Promise<void> {
-  if (!supabase) {
-    themePreference.value = readLocalThemePreference(userId)
-    applyThemeToDocument(themePreference.value)
-    themePreferencePersistence.value = 'local'
-    return
-  }
-
-  themePreferenceLoading.value = true
-  themePreferenceError.value = ''
+function rememberLastThemeUser(userId: string): void {
   try {
+    window.localStorage.setItem(LAST_THEME_USER_STORAGE_KEY, userId)
+  } catch {
+    // Best-effort only; the theme still resolves correctly once the session loads.
+  }
+}
+
+const themePreferenceHandlers: CloudPreferenceHandlers<ThemePreference> = {
+  readLocal: (userId) => userId ? readLocalThemePreference(userId) : createDefaultThemePreference(),
+  persistLocal: (userId, value) => { if (userId) persistLocalThemePreference(userId, value) },
+  async readCloud(userId) {
+    if (!supabase) return null
     const { data, error } = await supabase
       .from('user_display_preferences')
       .select('theme_preference')
       .eq('user_id', userId)
       .maybeSingle()
     if (error) throw error
+    return data ? normalizeThemePreference(data) : null
+  },
+  async writeCloud(userId, value) {
+    if (!supabase) throw new Error('Supabase 尚未設定')
+    const { error } = await supabase
+      .from('user_display_preferences')
+      .upsert({ user_id: userId, theme_preference: value, updated_at: new Date().toISOString() }, { onConflict: 'user_id' })
+    if (error) throw error
+  },
+  isCloudAvailable: () => Boolean(supabase),
+}
 
-    const next = data ? normalizeThemePreference(data) : readLocalThemePreference(userId)
-    themePreference.value = next
-    applyThemeToDocument(next)
-    persistLocalThemePreference(userId, next)
-    themePreferencePersistence.value = 'cloud'
+function resetThemePreferenceToSystem(): void {
+  themePreferenceState.loadLocal(themePreferenceHandlers, null)
+  applyThemeToDocument(themePreference.value)
+}
+
+function seedInitialThemePreference(): void {
+  try {
+    const lastUserId = window.localStorage.getItem(LAST_THEME_USER_STORAGE_KEY)
+    if (lastUserId) {
+      themePreferenceState.loadLocal(themePreferenceHandlers, lastUserId)
+      applyThemeToDocument(themePreference.value)
+      return
+    }
   } catch {
-    const next = readLocalThemePreference(userId)
-    themePreference.value = next
-    applyThemeToDocument(next)
-    themePreferencePersistence.value = 'local'
-    themePreferenceError.value = '雲端主題偏好目前讀不到，先使用這台裝置的設定。'
-  } finally {
-    themePreferenceLoading.value = false
+    // Fall through to the system default below.
   }
+  resetThemePreferenceToSystem()
+}
+
+async function loadCloudThemePreference(userId: string): Promise<void> {
+  rememberLastThemeUser(userId)
+  await themePreferenceState.loadCloud(
+    themePreferenceHandlers,
+    userId,
+    '雲端主題偏好目前讀不到，先使用這台裝置的設定。',
+  )
+  applyThemeToDocument(themePreference.value)
 }
 
 async function saveThemePreference(next: ThemePreference): Promise<void> {
-  themePreference.value = next
   applyThemeToDocument(next)
-  themePreferenceMessage.value = ''
-  themePreferenceError.value = ''
-
-  const userId = currentUser.value?.id ?? null
-  if (userId) persistLocalThemePreference(userId, next)
-
-  themePreferenceSaving.value = true
-  try {
-    if (themePreferencePersistence.value === 'cloud' && supabase && userId) {
-      const { error } = await supabase
-        .from('user_display_preferences')
-        .upsert({ user_id: userId, theme_preference: next, updated_at: new Date().toISOString() }, { onConflict: 'user_id' })
-      if (error) throw error
-    } else {
-      themePreferencePersistence.value = 'local'
-    }
-    themePreferenceMessage.value = '主題偏好已保存。'
-  } catch {
-    themePreferencePersistence.value = 'local'
-    themePreferenceError.value = '雲端保存不了，已先保存在這台裝置；新主題仍會套用。'
-  } finally {
-    themePreferenceSaving.value = false
-  }
+  await themePreferenceState.save(
+    themePreferenceHandlers,
+    currentUser.value?.id ?? null,
+    next,
+    {
+      success: '主題偏好已保存。',
+      error: '雲端保存不了，已先保存在這台裝置；新主題仍會套用。',
+    },
+  )
 }
 
 const quoteSourceLabel = computed(() => {
@@ -4052,7 +4047,7 @@ async function signOut(): Promise<void> {
 let authSubscription: { unsubscribe: () => void } | null = null
 
 onMounted(async () => {
-  resetThemePreferenceToSystem()
+  seedInitialThemePreference()
   if (typeof window !== 'undefined' && window.matchMedia) {
     themeMediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
     themeMediaQuery.addEventListener('change', handleSystemThemeChange)
@@ -4243,19 +4238,19 @@ onUnmounted(() => {
           v-if="routeSection === 'account'"
           :client="supabase"
           :user-id="currentUser?.id ?? null"
-          :enabled="Boolean(currentUser && accountProfile?.status === 'active')"
+          :enabled="isAccountActive"
         />
         <DataImportPanel
           v-if="routeSection === 'account'"
           :client="supabase"
           :user-id="currentUser?.id ?? null"
-          :enabled="Boolean(currentUser && accountProfile?.status === 'active')"
+          :enabled="isAccountActive"
           @imported="handleDataImported"
         />
         <h2 v-if="routeSection === 'account'" class="account-section-title">偏好設定</h2>
         <ThemePreferences
           v-if="routeSection === 'account'"
-          :enabled="Boolean(currentUser && accountProfile?.status === 'active')"
+          :enabled="isAccountActive"
           :preference="themePreference"
           :loading="themePreferenceLoading"
           :saving="themePreferenceSaving"
@@ -4266,7 +4261,7 @@ onUnmounted(() => {
         />
         <QuoteSourcePreferences
           v-if="routeSection === 'account'"
-          :enabled="Boolean(currentUser && accountProfile?.status === 'active')"
+          :enabled="isAccountActive"
           :preferences="quoteSourcePreferences"
           :loading="quoteSourcePreferenceLoading"
           :saving="quoteSourcePreferenceSaving"
@@ -4277,7 +4272,7 @@ onUnmounted(() => {
         />
         <AiPreferences
           v-if="routeSection === 'account'"
-          :enabled="Boolean(currentUser && accountProfile?.status === 'active')"
+          :enabled="isAccountActive"
           :preferences="aiPreferences"
           :loading="aiPreferenceLoading"
           :saving="aiPreferenceSaving"
