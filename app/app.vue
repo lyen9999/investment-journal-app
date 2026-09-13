@@ -48,7 +48,7 @@ import {
   validateInitialDate,
 } from './utils/portfolio'
 import { useInvestmentSupabase } from './utils/supabase'
-import { newsQueryForPortfolio, processNewsArticles } from './utils/news'
+import { newsFetchErrorMessage, newsQueryForPortfolio, processNewsArticles } from './utils/news'
 import { normalizeGoalDraft, parseGoalRow } from './utils/goals'
 import {
   buildAssetSnapshotDetails,
@@ -96,6 +96,7 @@ import {
   createDefaultLayouts,
   layoutStorageKey,
   legacyLayoutStorageKey,
+  maxVisibleModules,
   moveLayoutModule,
   normalizeLayoutName,
   normalizeLayoutConfig,
@@ -470,6 +471,7 @@ const accountProfile = shallowRef<AccountSummary | null>(null)
 const accountLoading = shallowRef(false)
 const isAdmin = computed(() => accountProfile.value?.role === 'admin' && accountProfile.value.status === 'active')
 const isAccountActive = computed(() => Boolean(currentUser.value && accountProfile.value?.status === 'active'))
+const accountInitial = computed(() => currentUser.value?.email?.trim()?.charAt(0)?.toUpperCase() || '?')
 const portfolioId = shallowRef<string | null>(null)
 const authLoading = shallowRef(true)
 const authError = shallowRef('')
@@ -652,13 +654,52 @@ const draggedModule = shallowRef<ModuleKey | null>(null)
 const dropTargetModule = shallowRef<ModuleKey | null>(null)
 const theme = shallowRef<'light' | 'dark'>('light')
 const moreMenuOpen = shallowRef(false)
+const accountMenuOpen = shallowRef(false)
+const moreSummaryRef = shallowRef<HTMLElement | null>(null)
+const morePanelStyle = shallowRef<Record<string, string>>({})
+// 手機版的分頁列改成橫向捲動之後，「更多」的下拉選單如果還是用絕對定位、
+// 掛在捲動容器裡面，會被 overflow-x 一起裁切掉（連帶把它的垂直方向也裁掉）。
+// 所以手機版改成量出按鈕在畫面上的實際位置，用 position: fixed 貼齊按鈕下方，
+// 這樣選單才不會被捲動範圍吃掉；桌機維持原本 CSS 的絕對定位，不受影響。
+function updateMorePanelPosition(): void {
+  if (typeof window === 'undefined' || !moreSummaryRef.value || window.innerWidth > 720) {
+    morePanelStyle.value = {}
+    return
+  }
+  const rect = moreSummaryRef.value.getBoundingClientRect()
+  morePanelStyle.value = {
+    position: 'fixed',
+    top: `${Math.round(rect.bottom + 8)}px`,
+    right: `${Math.round(window.innerWidth - rect.right)}px`,
+  }
+}
 
 function closeMoreMenu(): void {
   moreMenuOpen.value = false
 }
 
 function toggleMoreMenu(): void {
+  if (!moreMenuOpen.value) updateMorePanelPosition()
   moreMenuOpen.value = !moreMenuOpen.value
+}
+
+function closeAccountMenu(): void {
+  accountMenuOpen.value = false
+}
+
+function toggleAccountMenu(): void {
+  accountMenuOpen.value = !accountMenuOpen.value
+}
+
+// 頭部的快速切換鈕：略過「跟隨系統」，直接在淺色／深色之間切換，
+// 跟「我的帳號」頁面裡的主題偏好共用同一套保存邏輯（本機／雲端）。
+function toggleThemeQuick(): void {
+  void saveThemePreference(theme.value === 'dark' ? 'light' : 'dark')
+}
+
+async function handleSignOutFromMenu(): Promise<void> {
+  closeAccountMenu()
+  await signOut()
 }
 let scrollTriggerCleanup: (() => void) | null = null
 let scrollTriggerRefresh: (() => void) | null = null
@@ -938,8 +979,18 @@ function handleLayoutSelect(id: string): void {
 }
 
 function handleLayoutToggle(key: ModuleKey, visible: boolean): void {
-  updateActiveLayout(setLayoutVisibility(activeLayoutConfig.value, key, visible))
+  const next = setLayoutVisibility(activeLayoutConfig.value, key, visible)
+  // setLayoutVisibility silently drops the module once `visible` is already at the cap.
+  // LayoutEditor disables the checkbox before this can normally fire (see isVisibilityLocked there)
+  // — this is a defensive fallback so a rejected toggle still surfaces an explanation instead of
+  // failing without one (see the bug report: "勾選之後保存...並沒有出現這幾個版面").
+  if (visible && !next.visible.includes(key)) {
+    layoutError.value = `已顯示滿 ${maxVisibleModules} 個區塊，請先取消勾選其他項目，再勾選這一個。`
+    return
+  }
+  updateActiveLayout(next)
   layoutMessage.value = ''
+  layoutError.value = ''
 }
 
 function handleLayoutMove(key: ModuleKey, offset: number): void {
@@ -1192,6 +1243,7 @@ watch(() => route.fullPath, async () => {
   draggedModule.value = null
   dropTargetModule.value = null
   moreMenuOpen.value = false
+  accountMenuOpen.value = false
   resetDashboardPointer()
   await nextTick()
   void setupScrollTrigger()
@@ -2357,16 +2409,31 @@ async function loadNewsSummary(): Promise<void> {
   newsError.value = ''
 
   try {
-    const feed = await $fetch<{
+    const watchedSymbols = watchConditions.value.map((condition) => ({ market: condition.market, symbol: condition.symbol }))
+
+    // Split from the AI-summary call below: a failed news fetch and a failed AI summary are very
+    // different situations (no news at all vs. news is fine but the write-up isn't), and lumping
+    // both into one catch produced a single generic message no matter which one actually broke —
+    // impossible to tell "NewsAPI 額度用完" from "Gemini 額度用完" from "設定沒填", all of which
+    // just showed up as "看不到新聞".
+    let feed: {
       articles: Omit<NewsArticle, 'matchedHoldingLabels' | 'relatedCount' | 'relatedSources'>[]
       fetchedAt: string
-    }>('/api/news', {
-      query: { q: newsQueryForPortfolio(portfolio.value) },
-    })
+    }
+    try {
+      feed = await $fetch('/api/news', {
+        query: { q: newsQueryForPortfolio(portfolio.value, watchedSymbols) },
+      })
+    } catch (error) {
+      const statusCode = (error as { statusCode?: number; response?: { status?: number } })?.statusCode
+        ?? (error as { response?: { status?: number } })?.response?.status
+      newsError.value = newsFetchErrorMessage(statusCode)
+      return
+    }
 
     // Raw news list is set before the AI call below, so a failed/slow AI summary never hides it —
     // the AI's "今天的新聞摘要" conclusion is a separate concern from this article list.
-    const articles = processNewsArticles(feed.articles, portfolio.value, holdingNames)
+    const articles = processNewsArticles(feed.articles, portfolio.value, holdingNames, watchedSymbols)
     newsArticles.value = articles
     newsFetchedAt.value = feed.fetchedAt
 
@@ -2380,17 +2447,19 @@ async function loadNewsSummary(): Promise<void> {
       return
     }
 
-    const summary = await $fetch<NewsSummary>('/api/ai/news-summary', {
-      method: 'POST',
-      body: { articles, aiPreferences: aiPreferences.value },
-    })
-    newsSummary.value = summary
-    newsArticles.value = articles.map((article, index) => ({
-      ...article,
-      translatedTitle: summary.translatedTitles[index] || article.title,
-    }))
-  } catch {
-    newsError.value = '新聞來源或 AI 摘要目前更新不了，請確認服務設定後再試。'
+    try {
+      const summary = await $fetch<NewsSummary>('/api/ai/news-summary', {
+        method: 'POST',
+        body: { articles, aiPreferences: aiPreferences.value },
+      })
+      newsSummary.value = summary
+      newsArticles.value = articles.map((article, index) => ({
+        ...article,
+        translatedTitle: summary.translatedTitles[index] || article.title,
+      }))
+    } catch {
+      newsError.value = 'AI 新聞摘要暫時產生不了，下面的新聞清單仍是最新的。'
+    }
   } finally {
     newsLoading.value = false
   }
@@ -4145,7 +4214,8 @@ onUnmounted(() => {
           <span class="brand-mark" aria-hidden="true">意</span>
           <span class="brand-name">我的投資日誌</span>
         </NuxtLink>
-        <nav class="primary-nav" aria-label="主要導覽">
+        <div class="header-actions">
+        <nav class="primary-nav" aria-label="主要導覽" @scroll="closeMoreMenu">
           <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'today' }" to="/" :aria-current="routeSection === 'today' ? 'page' : undefined">今日一覽</NuxtLink>
           <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'portfolio' }" to="/portfolio" :aria-current="routeSection === 'portfolio' ? 'page' : undefined">我的投資</NuxtLink>
           <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'goals' }" to="/goals" :aria-current="routeSection === 'goals' ? 'page' : undefined">生活目標</NuxtLink>
@@ -4158,6 +4228,7 @@ onUnmounted(() => {
             @mouseleave="moreMenuOpen = false"
           >
             <button
+              ref="moreSummaryRef"
               type="button"
               class="nav-link more-summary"
               :class="{ 'nav-link-active': isMoreSectionActive }"
@@ -4165,17 +4236,90 @@ onUnmounted(() => {
               aria-haspopup="true"
               @click="toggleMoreMenu"
             >{{ moreSummaryLabel }}</button>
-            <div v-show="moreMenuOpen" class="more-panel" role="menu" aria-label="更多功能" @click="closeMoreMenu">
+            <div v-show="moreMenuOpen" class="more-panel" :style="morePanelStyle" role="menu" aria-label="更多功能" @click="closeMoreMenu">
               <NuxtLink class="more-link" :class="{ 'more-link-active': routeSection === 'news' }" to="/news" role="menuitem">新聞整理</NuxtLink>
               <NuxtLink class="more-link" :class="{ 'more-link-active': routeSection === 'snapshots' }" to="/snapshots" role="menuitem">資產快照</NuxtLink>
               <NuxtLink class="more-link" :class="{ 'more-link-active': routeSection === 'transactions' }" to="/transactions" role="menuitem">交易紀錄</NuxtLink>
               <NuxtLink class="more-link" :class="{ 'more-link-active': routeSection === 'attention' }" to="/attention" role="menuitem">需要留意</NuxtLink>
               <NuxtLink class="more-link" :class="{ 'more-link-active': routeSection === 'technical-analysis' }" to="/technical-analysis" role="menuitem">技術分析</NuxtLink>
-              <NuxtLink v-if="currentUser" class="more-link" :class="{ 'more-link-active': routeSection === 'account' }" to="/account" role="menuitem">我的帳號</NuxtLink>
               <NuxtLink v-if="currentUser && isAdmin" class="more-link" :class="{ 'more-link-active': routeSection === 'admin' }" to="/admin" role="menuitem">管理帳號與系統</NuxtLink>
             </div>
           </div>
         </nav>
+        <div class="header-icons">
+        <button
+          type="button"
+          class="theme-toggle-button"
+          :aria-label="theme === 'dark' ? '切換為淺色模式' : '切換為深色模式'"
+          @click="toggleThemeQuick"
+        >
+          <svg v-if="theme === 'dark'" class="theme-toggle-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none">
+            <circle cx="12" cy="12" r="4.3" stroke="currentColor" stroke-width="1.6" />
+            <path d="M12 3v2.4M12 18.6V21M4.2 12H6.6M17.4 12H19.8M6.3 6.3l1.7 1.7M16 16l1.7 1.7M17.7 6.3 16 8M8 16l-1.7 1.7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+          </svg>
+          <svg v-else class="theme-toggle-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none">
+            <path d="M20 14.2A8.5 8.5 0 1 1 9.8 4a6.6 6.6 0 0 0 10.2 10.2Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" />
+          </svg>
+        </button>
+        <div
+          class="account-menu"
+          @mouseenter="accountMenuOpen = true"
+          @mouseleave="accountMenuOpen = false"
+        >
+          <button
+            type="button"
+            class="account-avatar-button"
+            :class="{ 'account-avatar-active': accountMenuOpen }"
+            :aria-expanded="accountMenuOpen"
+            aria-haspopup="true"
+            :aria-label="currentUser ? `帳號選單・${currentUser.email}` : '登入與帳號選單'"
+            @click="toggleAccountMenu"
+          >
+            <span v-if="authLoading" class="account-avatar-icon" aria-hidden="true">…</span>
+            <span v-else-if="currentUser" class="account-avatar-initial" aria-hidden="true">{{ accountInitial }}</span>
+            <svg v-else class="account-avatar-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none">
+              <circle cx="12" cy="8" r="3.4" stroke="currentColor" stroke-width="1.6" />
+              <path d="M5 19c1.4-3.6 4.2-5.4 7-5.4s5.6 1.8 7 5.4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            </svg>
+            <span v-if="currentUser && isPreviewPortfolio && !dataLoading" class="account-avatar-dot" aria-hidden="true" />
+          </button>
+          <div v-show="accountMenuOpen" class="account-panel" role="menu" aria-label="帳號與資料狀態" @click="closeAccountMenu">
+            <template v-if="currentUser">
+              <p class="account-panel-label">已登入</p>
+              <strong class="account-panel-email">{{ currentUser.email }}</strong>
+              <p v-if="accountLoading" class="account-panel-note">正在確認帳號狀態…</p>
+              <p v-else-if="accountProfile?.status === 'disabled'" class="account-panel-note account-panel-warning">帳號已停用</p>
+              <p v-else-if="dataLoading" class="account-panel-note">正在把資料同步好…</p>
+              <p v-else-if="isPreviewPortfolio" class="account-panel-note">目前先顯示示範資料；儲存第一筆交易後，就會建立你的雲端投資組合。</p>
+              <NuxtLink class="account-panel-link" to="/account" role="menuitem">我的帳號</NuxtLink>
+              <button
+                type="button"
+                class="portfolio-button account-panel-button"
+                :disabled="authLoading || dataLoading"
+                role="menuitem"
+                @click.stop="handleSignOutFromMenu"
+              >
+                登出
+              </button>
+            </template>
+            <template v-else>
+              <p class="account-panel-label">資料會存在哪裡</p>
+              <strong>現在先看示範資料；登入後才能儲存自己的投資資料。</strong>
+              <button
+                type="button"
+                class="portfolio-button account-panel-button"
+                :disabled="authLoading"
+                role="menuitem"
+                @click.stop="signInWithGoogle"
+              >
+                {{ authLoading ? '確認中…' : '用 Google 登入' }}
+              </button>
+            </template>
+            <p v-if="authError" class="account-panel-error" role="alert">{{ authError }}</p>
+          </div>
+        </div>
+        </div>
+        </div>
       </div>
     </header>
 
@@ -4202,30 +4346,6 @@ onUnmounted(() => {
           </UiButton>
         </div>
       </header>
-
-      <section class="auth-bar" aria-label="帳號與資料狀態">
-        <div>
-          <p class="auth-label">資料會存在哪裡</p>
-          <strong v-if="authLoading">正在確認你的登入狀態…</strong>
-          <strong v-else-if="accountLoading">正在確認帳號狀態…</strong>
-          <strong v-else-if="currentUser && accountProfile?.status === 'disabled'">帳號已停用</strong>
-          <strong v-else-if="currentUser && dataLoading">已登入・正在把資料同步好…</strong>
-          <strong v-else-if="currentUser">已登入・{{ currentUser.email }}</strong>
-          <strong v-else>現在先看示範資料；登入後才能儲存自己的投資資料。</strong>
-          <span v-if="currentUser && isPreviewPortfolio && !dataLoading" class="auth-preview-note">目前先顯示示範資料；儲存第一筆交易後，就會建立你的雲端投資組合。</span>
-          <p v-if="authError" class="auth-error" role="alert">{{ authError }}</p>
-        </div>
-        <UiButton
-          variant="outline"
-          size="sm"
-          class="portfolio-button auth-button"
-          type="button"
-          :disabled="authLoading || dataLoading"
-          @click="currentUser ? signOut() : signInWithGoogle()"
-        >
-          {{ authLoading ? '確認中…' : currentUser ? '登出' : '用 Google 登入' }}
-        </UiButton>
-      </section>
 
       <LayoutEditor
         v-if="routeSection === 'today' && isLayoutEditing"
@@ -5214,7 +5334,10 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
   font-family: var(--serif); font-size: 14px;
 }
 .brand-name { font-family: var(--serif); font-size: 15px; letter-spacing: .02em; }
+.header-actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
 .primary-nav { display: flex; align-items: center; gap: 22px; row-gap: 8px; flex-wrap: wrap; justify-content: flex-end; position: relative; }
+/* 會員頭像和深淺色切換鈕永遠釘在最右邊，不跟著分頁列一起捲動或換行。 */
+.header-icons { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
 .nav-link {
   position: relative; display: inline-flex; align-items: center;
   min-height: 44px; padding: 10px 0;
@@ -5240,11 +5363,50 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
   color: var(--ink); font-size: 12px;
 }
 .more-link:hover, .more-link-active { background: var(--green-soft); color: var(--green); }
-.account-button {
+
+/* ---------- 深淺色切換 ---------- */
+.theme-toggle-button {
   display: flex; align-items: center; justify-content: center;
-  width: 40px; height: 40px; border-radius: 50%; color: var(--muted);
+  width: 36px; height: 36px; border-radius: 50%; flex: 0 0 auto;
+  border: .5px solid var(--line); background: var(--surface); color: var(--muted);
 }
-.account-button:hover { color: var(--ink); background: var(--green-soft); }
+.theme-toggle-button:hover { color: var(--ink); background: var(--green-soft); }
+.theme-toggle-icon { width: 17px; height: 17px; }
+
+/* ---------- 帳號選單 ---------- */
+.account-menu { position: relative; }
+.account-avatar-button {
+  position: relative;
+  display: flex; align-items: center; justify-content: center;
+  width: 36px; height: 36px; border-radius: 50%;
+  border: .5px solid var(--line); background: var(--surface); color: var(--muted);
+}
+.account-avatar-button:hover, .account-avatar-active { color: var(--ink); background: var(--green-soft); }
+.account-avatar-icon { width: 17px; height: 17px; }
+.account-avatar-initial { font-family: var(--serif); font-size: 14px; color: var(--ink); }
+.account-avatar-dot {
+  position: absolute; top: -1px; right: -1px;
+  width: 9px; height: 9px; border-radius: 50%;
+  border: 1.5px solid var(--canvas); background: var(--ochre);
+}
+.account-panel {
+  position: absolute; top: 46px; right: 0; z-index: 6;
+  display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+  width: 260px; padding: 14px 16px;
+  border: .5px solid var(--line); border-radius: 14px;
+  background: var(--surface); box-shadow: 0 6px 20px rgba(30, 28, 22, .1);
+  color: var(--muted); font-size: 13px; text-align: left;
+}
+.account-panel-label { margin: 0; font-family: var(--mono); font-size: 10px; letter-spacing: .1em; text-transform: uppercase; }
+.account-panel strong, .account-panel > strong { color: var(--ink); font-weight: 500; }
+.account-panel-email { word-break: break-all; }
+.account-panel-note { margin: 0; font-size: 12px; }
+.account-panel-warning { color: var(--terracotta); }
+.account-panel-link {
+  align-self: stretch; padding: 6px 0; color: var(--ink); font-size: 12px; text-decoration: underline; text-underline-offset: 2px;
+}
+.account-panel-button { align-self: stretch; justify-content: center; margin-top: 2px; }
+.account-panel-error { margin: 4px 0 0; color: var(--terracotta); }
 
 .content { width: min(1100px, calc(100% - 48px)); margin: 0 auto; padding: 32px 0 96px; flex: 1; }
 
@@ -5257,18 +5419,6 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
 .page-description { max-width: 60ch; margin: 10px 0 0; color: var(--muted); font-size: 14px; }
 .head-meta { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; color: var(--muted); font-family: var(--mono); font-size: 11px; text-align: right; }
 .head-meta strong { color: var(--ink); font-family: var(--sans); font-weight: 500; }
-
-/* ---------- 帳號狀態列 ---------- */
-.auth-bar {
-  display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
-  margin-bottom: 26px; padding: 14px 18px;
-  border: .5px solid var(--line); border-left: 2px solid var(--ochre);
-  border-radius: var(--radius); background: var(--surface); color: var(--muted); font-size: 13px;
-}
-.auth-label { margin: 0 0 3px; font-family: var(--mono); font-size: 10px; letter-spacing: .1em; text-transform: uppercase; }
-.auth-bar strong { display: block; color: var(--ink); font-weight: 500; }
-.auth-preview-note { display: block; margin-top: 4px; font-size: 12px; }
-.auth-error { margin: 6px 0 0; color: var(--terracotta); }
 
 /* ---------- 版面容器 ---------- */
 .dashboard {
@@ -5303,6 +5453,23 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
 [data-module-key] { transition: opacity .14s ease, outline-color .14s ease; }
 .is-layout-editing [data-module-key] { cursor: grab; outline: 1px dashed transparent; outline-offset: 4px; }
 .is-layout-editing [data-module-key]:hover { outline-color: var(--line); }
+/* A drag started with the mouse down on a button/link/select/etc. never reaches the card's own
+   dragstart — the control swallows the mousedown for its own default behavior first, so grabbing
+   one of the module-head action buttons ("更新行情", "看交易紀錄", a news link, …) — a very natural
+   place to start dragging a card from — silently did nothing: no reorder, no error, nothing.
+   Disabling pointer events on interactive descendants while editing means a grab anywhere on the
+   card, including on top of one of these, reliably starts the drag instead; none of them should be
+   actionable mid-reorder anyway (refreshing quotes or navigating a news link while rearranging the
+   dashboard makes no sense). */
+.is-layout-editing [data-module-key] a,
+.is-layout-editing [data-module-key] button,
+.is-layout-editing [data-module-key] select,
+.is-layout-editing [data-module-key] input,
+.is-layout-editing [data-module-key] textarea,
+.is-layout-editing [data-module-key] summary,
+.is-layout-editing [data-module-key] img {
+  pointer-events: none;
+}
 .module-dragging { opacity: .4; cursor: grabbing; }
 .module-drop-target { outline: 2px dashed var(--green) !important; outline-offset: 4px; }
 .is-layout-editing [data-module-key] { position: relative; }
@@ -5490,7 +5657,7 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
 .transaction-copy { display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; font-size: 12px; }
 .transaction-status { color: var(--muted); font-family: var(--mono); font-size: 10px; }
 .transaction-actions { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
-.transaction-danger-zone { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.transaction-danger-zone { color: var(--muted); font-family: var(--mono); font-size: 9px; letter-spacing: .06em; text-transform: uppercase; }
 .transaction-history { margin-top: 10px; font-size: 11px; color: var(--muted); }
 .transaction-history-list { margin: 6px 0 0; padding-left: 16px; }
 .transaction-history-item { margin-top: 4px; }
@@ -5536,9 +5703,19 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
 /* ---------- RWD ---------- */
 @media (max-width: 720px) {
   .header-inner { flex-direction: column; align-items: flex-start; gap: 8px; padding-top: 12px; padding-bottom: 8px; }
-  .primary-nav { justify-content: flex-start; width: 100%; }
-  .more-menu { position: static; }
+  .header-actions { width: 100%; flex-wrap: nowrap; justify-content: space-between; }
+  /* 分頁塞不下一整排時改成橫向捲動（手指可以直接拖著滑），而不是換行擠成兩排；
+     會員頭像和深淺色切換鈕在 .header-icons 裡，不屬於這個捲動區，所以位置不會被拖動影響。 */
+  .primary-nav {
+    justify-content: flex-start; flex: 1 1 auto; min-width: 0;
+    flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch;
+    scrollbar-width: none; -ms-overflow-style: none;
+  }
+  .primary-nav::-webkit-scrollbar { display: none; }
+  .nav-link { flex: 0 0 auto; white-space: nowrap; }
+  .more-menu { position: static; flex: 0 0 auto; }
   .more-panel { left: auto; right: 0; }
+  .account-panel { right: 0; }
   .content { width: min(100% - 32px, 700px); padding-top: 24px; }
   .page-head { flex-direction: column; }
   .head-meta { align-items: flex-start; text-align: left; }
