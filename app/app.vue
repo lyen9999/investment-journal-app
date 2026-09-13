@@ -527,6 +527,7 @@ const journalForm = reactive({
 
 type ModuleKey = LayoutModuleKey
 type RouteSection = 'today' | ModuleKey | 'technical-analysis' | 'account' | 'admin'
+type ThemePreference = 'light' | 'dark' | 'system'
 
 const route = useRoute()
 const routeSection = computed<RouteSection>(() => {
@@ -1173,6 +1174,7 @@ watch(() => route.fullPath, async () => {
   dropTargetModule.value = null
   selectedHoldingKey.value = null
   moreMenuOpen.value = false
+  themeMenuOpen.value = false
   resetDashboardPointer()
   await nextTick()
   void setupScrollTrigger()
@@ -1279,33 +1281,69 @@ function closeHoldingDetail(): void {
 }
 
 const THEME_STORAGE_KEY = 'investment-journal-theme'
+const themePreference = shallowRef<ThemePreference>('system')
+const themeMenuOpen = shallowRef(false)
+let themeMediaQuery: MediaQueryList | null = null
 
-function readStoredTheme(): 'light' | 'dark' {
-  try {
-    const stored = window.localStorage.getItem(THEME_STORAGE_KEY)
-    if (stored === 'dark' || stored === 'light') return stored
-  } catch {
-    // Fall through to system preference below.
-  }
-  if (typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches) return 'dark'
-  return 'light'
+const themePreferenceLabel = computed(() => ({
+  light: '淺色',
+  dark: '深色',
+  system: '依照裝置系統',
+}[themePreference.value]))
+
+function systemPrefersDark(): boolean {
+  return typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches === true
 }
 
-function applyTheme(next: 'light' | 'dark'): void {
-  theme.value = next
-  if (typeof document !== 'undefined') {
-    document.documentElement.classList.toggle('theme-dark', next === 'dark')
-    document.documentElement.setAttribute('data-theme', next)
+function readStoredThemePreference(): ThemePreference {
+  try {
+    const stored = window.localStorage.getItem(THEME_STORAGE_KEY)
+    if (stored === 'dark' || stored === 'light' || stored === 'system') return stored
+  } catch {
+    // Keep the default ('system') when local storage is unavailable.
   }
+  return 'system'
+}
+
+function resolveTheme(preference: ThemePreference): 'light' | 'dark' {
+  return preference === 'system' ? (systemPrefersDark() ? 'dark' : 'light') : preference
+}
+
+function applyThemeToDocument(preference: ThemePreference): void {
+  theme.value = resolveTheme(preference)
+  if (typeof document === 'undefined') return
+  if (preference === 'system') {
+    // Leave no explicit choice on the root so the stylesheet's own
+    // prefers-color-scheme media query stays in charge, live.
+    document.documentElement.removeAttribute('data-theme')
+    document.documentElement.classList.remove('theme-dark')
+  } else {
+    document.documentElement.setAttribute('data-theme', preference)
+    document.documentElement.classList.toggle('theme-dark', preference === 'dark')
+  }
+}
+
+function handleSystemThemeChange(): void {
+  if (themePreference.value === 'system') theme.value = resolveTheme('system')
+}
+
+function setThemePreference(next: ThemePreference): void {
+  themePreference.value = next
+  applyThemeToDocument(next)
   try {
     window.localStorage.setItem(THEME_STORAGE_KEY, next)
   } catch {
-    // Keep the theme in memory when local storage is unavailable.
+    // Keep the choice in memory when local storage is unavailable.
   }
+  themeMenuOpen.value = false
 }
 
-function toggleTheme(): void {
-  applyTheme(theme.value === 'dark' ? 'light' : 'dark')
+function toggleThemeMenu(): void {
+  themeMenuOpen.value = !themeMenuOpen.value
+}
+
+function closeThemeMenu(): void {
+  themeMenuOpen.value = false
 }
 
 const quoteSourceLabel = computed(() => {
@@ -3760,7 +3798,12 @@ async function signOut(): Promise<void> {
 let authSubscription: { unsubscribe: () => void } | null = null
 
 onMounted(async () => {
-  applyTheme(readStoredTheme())
+  themePreference.value = readStoredThemePreference()
+  applyThemeToDocument(themePreference.value)
+  if (typeof window !== 'undefined' && window.matchMedia) {
+    themeMediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
+    themeMediaQuery.addEventListener('change', handleSystemThemeChange)
+  }
   journalForm.entryDate = todayInTaipei()
   loadLocalLayouts(null)
   loadLocalQuoteSourcePreferences(null)
@@ -3812,6 +3855,7 @@ onUnmounted(() => {
   scrollTriggerCleanup?.()
   scrollTriggerRefresh = null
   resetDashboardPointer()
+  themeMediaQuery?.removeEventListener('change', handleSystemThemeChange)
 })
 </script>
 
@@ -3852,15 +3896,46 @@ onUnmounted(() => {
               <NuxtLink v-if="currentUser && isAdmin" class="more-link" :class="{ 'more-link-active': routeSection === 'admin' }" to="/admin" role="menuitem">管理帳號與系統</NuxtLink>
             </div>
           </div>
-          <button
-            class="theme-button"
-            type="button"
-            :aria-label="theme === 'dark' ? '切換成亮色主題' : '切換成深色主題'"
-            @click="toggleTheme"
-          >
-            <svg v-if="theme === 'dark'" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="4.2"></circle><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"></path></svg>
-            <svg v-else width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"></path></svg>
-          </button>
+          <div class="theme-menu" @mouseleave="closeThemeMenu">
+            <button
+              class="theme-button"
+              type="button"
+              :aria-label="`主題：${themePreferenceLabel}`"
+              :aria-expanded="themeMenuOpen"
+              aria-haspopup="true"
+              @click="toggleThemeMenu"
+            >
+              <svg v-if="themePreference === 'system'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="8.5"></circle><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" stroke="none"></path></svg>
+              <svg v-else-if="theme === 'dark'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"></path></svg>
+              <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="4.2"></circle><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"></path></svg>
+            </button>
+            <div v-show="themeMenuOpen" class="more-panel theme-panel" role="menu" aria-label="主題選擇">
+              <button
+                type="button"
+                class="more-link"
+                :class="{ 'more-link-active': themePreference === 'light' }"
+                role="menuitemradio"
+                :aria-checked="themePreference === 'light'"
+                @click="setThemePreference('light')"
+              >淺色</button>
+              <button
+                type="button"
+                class="more-link"
+                :class="{ 'more-link-active': themePreference === 'dark' }"
+                role="menuitemradio"
+                :aria-checked="themePreference === 'dark'"
+                @click="setThemePreference('dark')"
+              >深色</button>
+              <button
+                type="button"
+                class="more-link"
+                :class="{ 'more-link-active': themePreference === 'system' }"
+                role="menuitemradio"
+                :aria-checked="themePreference === 'system'"
+                @click="setThemePreference('system')"
+              >依照裝置系統</button>
+            </div>
+          </div>
         </nav>
       </div>
     </header>
@@ -4898,7 +4973,8 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
 }
 .nav-link:hover, .nav-link-active { color: var(--ink); }
 .nav-link-active::after { background: var(--green); }
-.more-menu { position: relative; padding-bottom: 12px; margin-bottom: -12px; }
+.more-menu, .theme-menu { position: relative; padding-bottom: 12px; margin-bottom: -12px; }
+.theme-panel { width: 160px; }
 .more-summary { cursor: pointer; }
 .more-summary::after { content: " ▾"; font-size: 10px; }
 .more-panel {
