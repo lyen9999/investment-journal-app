@@ -90,7 +90,10 @@ import {
 } from './utils/theme-preferences'
 import { useMarketBackground } from './composables/useMarketBackground'
 import { useStockDetail } from './composables/useStockDetail'
+import { useOnboardingTour } from './composables/useOnboardingTour'
 import { useCloudPreference, useSyncStatus, type CloudPreferenceHandlers } from './composables/useCloudPreference'
+import OnboardingTourOverlay from './components/onboarding/OnboardingTourOverlay.vue'
+import { hasSeenOnboardingTour } from './utils/onboarding-tour'
 import {
   cloneLayoutConfig,
   createDefaultLayouts,
@@ -701,6 +704,26 @@ async function handleSignOutFromMenu(): Promise<void> {
   closeAccountMenu()
   await signOut()
 }
+
+// 針對第一次使用的人，在畫面上直接標出主要導覽、更多功能、版面調整、深淺色和帳號
+// 幾個進入點；每個提示框都要按「下一步」才會換下一個，且同一台裝置只自動出現一次
+// （用 hasSeenOnboardingTour 判斷），之後想再看可以在帳號選單裡「重新開始導覽」。
+const {
+  currentStep: onboardingStep,
+  stepIndex: onboardingStepIndex,
+  totalSteps: onboardingTotalSteps,
+  targetRect: onboardingTargetRect,
+  start: startOnboardingTour,
+  next: nextOnboardingStep,
+  prev: prevOnboardingStep,
+  skip: skipOnboardingTour,
+} = useOnboardingTour()
+
+function restartOnboardingTour(): void {
+  closeAccountMenu()
+  startOnboardingTour()
+}
+
 let scrollTriggerCleanup: (() => void) | null = null
 let scrollTriggerRefresh: (() => void) | null = null
 let parallaxPanel: HTMLElement | null = null
@@ -4144,6 +4167,13 @@ async function signOut(): Promise<void> {
 
 let authSubscription: { unsubscribe: () => void } | null = null
 
+// 等登入狀態確認完（不論結果是示範資料還是真的登入）再自動開始導覽，避免導覽開始
+// 沒多久，畫面又因為登入完成重新排版，讓提示框跟目標對不上。
+watch(authLoading, (loading) => {
+  if (loading || hasSeenOnboardingTour()) return
+  startOnboardingTour()
+})
+
 onMounted(async () => {
   seedInitialThemePreference()
   if (typeof window !== 'undefined' && window.matchMedia) {
@@ -4211,11 +4241,18 @@ onUnmounted(() => {
     <header class="site-header">
       <div class="header-inner">
         <NuxtLink class="brand" to="/">
-          <span class="brand-mark" aria-hidden="true">意</span>
+          <span class="brand-mark" aria-hidden="true">
+            <svg class="brand-mark-icon" viewBox="0 0 24 24" fill="none">
+              <path d="M12 18.5v-7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+              <path d="M12 13c0-3.1-2.3-5.3-5.7-5.4-.1 3.3 2.4 5.6 5.7 5.7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M12 11.3c0-2.6 1.9-4.5 4.7-4.7.1 2.7-1.9 4.7-4.7 4.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" />
+              <path d="M8.6 18.5h6.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+          </span>
           <span class="brand-name">我的投資日誌</span>
         </NuxtLink>
         <div class="header-actions">
-        <nav class="primary-nav" aria-label="主要導覽" @scroll="closeMoreMenu">
+        <nav class="primary-nav" data-tour-primary-nav aria-label="主要導覽" @scroll="closeMoreMenu">
           <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'today' }" to="/" :aria-current="routeSection === 'today' ? 'page' : undefined">今日一覽</NuxtLink>
           <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'portfolio' }" to="/portfolio" :aria-current="routeSection === 'portfolio' ? 'page' : undefined">我的投資</NuxtLink>
           <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'goals' }" to="/goals" :aria-current="routeSection === 'goals' ? 'page' : undefined">生活目標</NuxtLink>
@@ -4231,6 +4268,7 @@ onUnmounted(() => {
               ref="moreSummaryRef"
               type="button"
               class="nav-link more-summary"
+              data-tour-more-menu
               :class="{ 'nav-link-active': isMoreSectionActive }"
               :aria-expanded="moreMenuOpen"
               aria-haspopup="true"
@@ -4250,6 +4288,7 @@ onUnmounted(() => {
         <button
           type="button"
           class="theme-toggle-button"
+          data-tour-theme-toggle
           :aria-label="theme === 'dark' ? '切換為淺色模式' : '切換為深色模式'"
           @click="toggleThemeQuick"
         >
@@ -4269,6 +4308,7 @@ onUnmounted(() => {
           <button
             type="button"
             class="account-avatar-button"
+            data-tour-account-menu
             :class="{ 'account-avatar-active': accountMenuOpen }"
             :aria-expanded="accountMenuOpen"
             aria-haspopup="true"
@@ -4315,6 +4355,14 @@ onUnmounted(() => {
                 {{ authLoading ? '確認中…' : '用 Google 登入' }}
               </button>
             </template>
+            <button
+              type="button"
+              class="account-panel-link account-panel-tour-restart"
+              role="menuitem"
+              @click.stop="restartOnboardingTour"
+            >
+              重新開始導覽
+            </button>
             <p v-if="authError" class="account-panel-error" role="alert">{{ authError }}</p>
           </div>
         </div>
@@ -4338,6 +4386,7 @@ onUnmounted(() => {
             variant="outline"
             size="sm"
             class="layout-edit-button"
+            data-tour-layout-edit
             type="button"
             :aria-pressed="isLayoutEditing"
             @click="toggleLayoutEditing"
@@ -4374,6 +4423,7 @@ onUnmounted(() => {
       <div
         :key="routeSection"
         class="dashboard"
+        data-tour-dashboard
         :class="{ 'is-layout-editing': isLayoutEditing, 'has-dragging': Boolean(draggedModule), 'is-route-page': routeSection !== 'today' }"
         @mousemove="handleDashboardPointer"
         @mouseleave="resetDashboardPointer"
@@ -5171,6 +5221,16 @@ onUnmounted(() => {
       </footer>
     </main>
     <div class="route-outlet" aria-hidden="true"><NuxtPage /></div>
+
+    <OnboardingTourOverlay
+      :step="onboardingStep"
+      :step-index="onboardingStepIndex"
+      :total-steps="onboardingTotalSteps"
+      :target-rect="onboardingTargetRect"
+      @next="nextOnboardingStep"
+      @prev="prevOnboardingStep"
+      @skip="skipOnboardingTour"
+    />
   </div>
 </template>
 
@@ -5331,8 +5391,9 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
   display: flex; align-items: center; justify-content: center;
   width: 30px; height: 30px; border-radius: 50%;
   border: .5px solid var(--line); background: var(--surface);
-  font-family: var(--serif); font-size: 14px;
+  color: var(--ink);
 }
+.brand-mark-icon { width: 17px; height: 17px; }
 .brand-name { font-family: var(--serif); font-size: 15px; letter-spacing: .02em; }
 .header-actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
 .primary-nav { display: flex; align-items: center; gap: 22px; row-gap: 8px; flex-wrap: wrap; justify-content: flex-end; position: relative; }
@@ -5406,6 +5467,7 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
   align-self: stretch; padding: 6px 0; color: var(--ink); font-size: 12px; text-decoration: underline; text-underline-offset: 2px;
 }
 .account-panel-button { align-self: stretch; justify-content: center; margin-top: 2px; }
+.account-panel-tour-restart { margin-top: 2px; font-size: 12px; }
 .account-panel-error { margin: 4px 0 0; color: var(--terracotta); }
 
 .content { width: min(1100px, calc(100% - 48px)); margin: 0 auto; padding: 32px 0 96px; flex: 1; }
