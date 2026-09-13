@@ -179,6 +179,8 @@ export function buildReadableCsv(bundle: ExportBundle): string {
   for (const entry of bundle.data.journalEntries) {
     rows.push(readableCsvRow({
       type: '投資筆記',
+      market: marketLabel(entry.market),
+      symbol: entry.symbol,
       journalDate: entry.entry_date,
       content: entry.content,
       aiSummary: entry.ai_summary,
@@ -301,5 +303,11 @@ function targetTypeLabel(value: unknown): unknown {
 }
 
 function conditionTypeLabel(value: unknown): unknown {
-  return value === 'price_above' ? '價格高於' : value === 'price_below' ? '價格低於' : value
+  return value === 'price_above'
+    ? '價格高於'
+    : value === 'price_below'
+      ? '價格低於'
+      : value === 'compound'
+        ? '複合條件'
+        : value
 }

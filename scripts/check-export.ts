@@ -37,7 +37,7 @@ const bundle = buildExportBundle({
   dailyAssetSnapshots: [{ id: 'snapshot-1', snapshot_date: '2026-09-10', total_value: 100000, total_unrealized_pnl: 5000, source: 'daily_batch', created_at: '2026-09-10T08:00:00Z' }],
   dailyDataStatus: [{ id: 'status-1', status_date: '2026-09-10', overall_status: 'success', message: null, updated_at: '2026-09-10T08:01:00Z' }],
   dailyAiConclusions: [{ id: 'conclusion-1', conclusion_date: '2026-09-10', conclusion: '目前沒有明顯變化', details: ['保持觀察'], generated_at: '2026-09-10T08:02:00Z' }],
-  journalEntries: [{ id: 'journal-1', entry_date: '2026-09-10', content: '=HYPERLINK("https://example.com")', ai_summary: '先記錄，再決定。', updated_at: '2026-09-10T09:00:00Z' }],
+  journalEntries: [{ id: 'journal-1', entry_date: '2026-09-10', content: '=HYPERLINK("https://example.com")', ai_summary: '先記錄，再決定。', market: 'TW', symbol: '2330', updated_at: '2026-09-10T09:00:00Z' }],
 }, '2026-09-11T01:00:00.000Z')
 
 assert.equal(bundle.format, 'investment-journal-backup')
@@ -58,6 +58,7 @@ assert.match(csv, /企業事件生效日/)
 assert.doesNotMatch(csv, /OLD|VOID|ENDED/)
 assert.match(csv, /旅行/)
 assert.match(csv, /每日 AI 結論/)
+assert.match(csv, /"投資筆記","台股","2330"/)
 assert.match(csv, /"'=HYPERLINK\(\"\"https:\/\/example\.com\"\"\)"/)
 assert.match(csv, /2026-09-10/)
 

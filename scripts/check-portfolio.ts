@@ -529,6 +529,14 @@ assert.deepEqual(toWatchConditionInsertFields(watchDraft, 'user-1'), {
   target_type: 'holding',
   condition_type: 'price_below',
   threshold: 1_000,
+  definition: {
+    version: 1,
+    rules: [{ type: 'price', comparator: 'below', threshold: 1_000 }],
+    triggerMode: 'crossing',
+    frequency: 'periodic',
+  },
+  trigger_mode: 'crossing',
+  frequency: 'periodic',
 })
 
 let watchState: WatchConditionState = {

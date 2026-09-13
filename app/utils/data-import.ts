@@ -1,8 +1,10 @@
 import { isUuid } from './account.ts'
+import { parseTodayConclusionDetails } from './ai-conclusion.ts'
 import { parseAssetSnapshotRow } from './asset-snapshots.ts'
 import type { ExportBundle, ExportRow } from './data-export.ts'
 import { normalizeGoalDraft } from './goals.ts'
 import { dateInTaipei, parsePortfolioState, replayTrades, validateInitialDate, type CashDividend, type CorporateEvent, type TransactionRecord } from './portfolio.ts'
+import { normalizeStockSelection } from './stock-detail.ts'
 import { parseWatchConditionRow } from './watch-conditions.ts'
 
 export interface ImportPreview {
@@ -394,6 +396,11 @@ function validateConclusions(rows: ExportRow[]): void {
     validateDateOnly(row.conclusion_date, '每日 AI 結論日期')
     if (typeof row.conclusion !== 'string' || !row.conclusion.trim() || row.conclusion.trim().length > 2000) throw new Error('每日 AI 結論內容無效。')
     if (!Array.isArray(row.details) || (row.source !== 'daily_batch' && row.source !== 'manual')) throw new Error('每日 AI 結論格式無效。')
+    try {
+      parseTodayConclusionDetails(row.details)
+    } catch {
+      throw new Error('每日 AI 結論細節格式無效。')
+    }
     requireTimestamp(row.generated_at, '每日 AI 結論生成時間')
     requireTimestamp(row.created_at, '每日 AI 結論建立時間')
     requireTimestamp(row.updated_at, '每日 AI 結論更新時間')
@@ -406,6 +413,9 @@ function validateJournals(rows: ExportRow[]): void {
     validateDateOnly(row.entry_date, '投資筆記日期')
     if (typeof row.content !== 'string' || !row.content.trim()) throw new Error('投資筆記內容不可為空白。')
     if (row.ai_summary !== null && row.ai_summary !== undefined && (typeof row.ai_summary !== 'string' || row.ai_summary.trim().length > 240)) throw new Error('投資筆記 AI 整理內容無效。')
+    const hasMarket = row.market !== null && row.market !== undefined && String(row.market).trim() !== ''
+    const hasSymbol = row.symbol !== null && row.symbol !== undefined && String(row.symbol).trim() !== ''
+    if (hasMarket !== hasSymbol || (hasMarket && !normalizeStockSelection(row.market, row.symbol))) throw new Error('投資筆記關聯標的無效。')
     requireTimestamp(row.created_at, '投資筆記建立時間')
     requireTimestamp(row.updated_at, '投資筆記更新時間')
   }

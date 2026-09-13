@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, shallowRef, watch
 import type { User } from '@supabase/supabase-js'
 import AccountPanel from './components/account/AccountPanel.vue'
 import AiPreferences from './components/account/AiPreferences.vue'
+import AiConclusionTrace from './components/ai/AiConclusionTrace.vue'
 import DataExportPanel from './components/account/DataExportPanel.vue'
 import DataImportPanel from './components/account/DataImportPanel.vue'
 import QuoteSourcePreferences from './components/account/QuoteSourcePreferences.vue'
@@ -22,6 +23,7 @@ import CorporateEventList from './components/transactions/CorporateEventList.vue
 import RealizedPnlSummary from './components/transactions/RealizedPnlSummary.vue'
 import TradeForm from './components/transactions/TradeForm.vue'
 import TransactionList from './components/transactions/TransactionList.vue'
+import StockDetailView from './components/stocks/StockDetailView.vue'
 import TechnicalAnalysisView from './components/technical-analysis/TechnicalAnalysisView.vue'
 import WatchConditionForm from './components/watch-conditions/WatchConditionForm.vue'
 import WatchConditionList from './components/watch-conditions/WatchConditionList.vue'
@@ -77,6 +79,7 @@ import {
   type QuoteSourcePreferences as QuoteSourcePreferenceState,
 } from './utils/quote-sources'
 import { useMarketBackground } from './composables/useMarketBackground'
+import { useStockDetail } from './composables/useStockDetail'
 import {
   cloneLayoutConfig,
   createDefaultLayouts,
@@ -95,10 +98,13 @@ import {
   type SavedLayout,
 } from './utils/layouts'
 import {
+  calculateWatchMetrics,
   evaluateWatchCondition,
+  needsTechnicalData,
   normalizeWatchConditionDraft,
   parseWatchConditionRow,
   toWatchConditionInsertFields,
+  valuesForWatchRules,
 } from './utils/watch-conditions'
 import type {
   Currency,
@@ -115,26 +121,41 @@ import type {
 } from './utils/portfolio'
 import type { Goal, GoalDraft } from './utils/goals'
 import type { AssetSnapshot } from './utils/asset-snapshots'
-import type { WatchCondition, WatchConditionDraft } from './utils/watch-conditions'
+import type {
+  WatchCondition,
+  WatchConditionDraft,
+  WatchConditionDraftInput,
+  WatchConditionObservation,
+} from './utils/watch-conditions'
+import type { TechnicalSeries } from './utils/technical-analysis'
 import type { AccountSummary } from './utils/account'
-
-interface JournalEntry {
-  id: string
-  entryDate: string
-  content: string
-  aiSummary: string | null
-  createdAt: string
-  updatedAt: string
-}
+import { parseTodayConclusionDetails, type TodayConclusionDetail, type TodayConclusionSourceRef } from './utils/ai-conclusion'
+import {
+  filterJournalEntriesForStock,
+  filterTransactionsForStock,
+  normalizeStockSelection,
+  stockDetailPath,
+  stockSelectionFromPath,
+  type JournalEntry,
+  type StockSelection,
+} from './utils/stock-detail'
 
 interface TodayConclusion {
   conclusion: string
-  details: string[]
+  details: TodayConclusionDetail[]
   generatedAt: string
   format: 'paragraph' | 'bullets'
   usedJournalEntryIds: string[]
   conclusionDate?: string
   source?: 'daily_batch' | 'manual' | 'live'
+}
+
+interface TodayConclusionApiResponse {
+  conclusion: string
+  details: unknown
+  generatedAt: string
+  format: 'paragraph' | 'bullets'
+  journalEntryIds?: unknown
 }
 
 type DailyDataStatusValue = 'pending' | 'success' | 'partial' | 'failed' | 'skipped'
@@ -267,7 +288,7 @@ function parseLedgerMutation(value: unknown): LedgerMutation {
   }
 }
 
-const watchConditionSelect = 'id, market, symbol, target_type, condition_type, threshold, enabled, evaluation_state, lifecycle_state, last_value, last_data_date, triggered_at, ended_at, viewed_at, created_at, updated_at'
+const watchConditionSelect = 'id, market, symbol, target_type, condition_type, threshold, definition, trigger_mode, frequency, enabled, evaluation_state, lifecycle_state, last_value, last_observation, last_data_date, triggered_at, ended_at, viewed_at, created_at, updated_at'
 const assetSnapshotSelect = 'id, snapshot_date, base_currency, usd_to_twd, exchange_rate_date, exchange_rate_source, total_value, total_unrealized_pnl, stock_value, cash_value, source, change_breakdown, created_at'
 
 useHead({
@@ -339,10 +360,14 @@ const demoWatchConditions: WatchCondition[] = [
     targetType: 'holding',
     conditionType: 'price_below',
     threshold: 1_000,
+    rules: [{ type: 'price', comparator: 'below', threshold: 1_000 }],
+    triggerMode: 'crossing',
+    frequency: 'periodic',
     enabled: true,
     evaluationState: 'attention',
     lifecycleState: 'active',
     lastValue: 982,
+    lastObservation: [982],
     lastDataDate: '2026-08-17',
     triggeredAt: '2026-08-17T08:00:00.000Z',
     endedAt: null,
@@ -357,10 +382,14 @@ const demoWatchConditions: WatchCondition[] = [
     targetType: 'holding',
     conditionType: 'price_above',
     threshold: 140,
+    rules: [{ type: 'price', comparator: 'above', threshold: 140 }],
+    triggerMode: 'crossing',
+    frequency: 'periodic',
     enabled: true,
     evaluationState: 'normal',
     lifecycleState: 'active',
     lastValue: 147.6,
+    lastObservation: [147.6],
     lastDataDate: '2026-08-17',
     triggeredAt: null,
     endedAt: null,
@@ -373,8 +402,14 @@ const demoWatchConditions: WatchCondition[] = [
 const defaultTodayConclusion: TodayConclusion = {
   conclusion: '登入後，這裡會根據你的投資資料，整理一段今天的結論。',
   details: [
-    '這段結論只根據目前載入的投資組合和行情資料。',
-    '它不替你下買賣決定，你可以把它當成今天的資料整理。',
+    {
+      text: '這段結論只根據目前載入的投資組合和行情資料。',
+      sourceRefs: [{ sourceType: 'portfolio', sourceId: 'portfolio-details', displayLabel: '示範投資配置明細' }],
+    },
+    {
+      text: '它不替你下買賣決定，你可以把它當成今天的資料整理。',
+      sourceRefs: [{ sourceType: 'portfolio', sourceId: 'portfolio-details', displayLabel: '示範投資配置明細' }],
+    },
   ],
   generatedAt: '',
   format: 'paragraph',
@@ -523,16 +558,20 @@ let snapshotRequestId = 0
 const journalForm = reactive({
   entryDate: '',
   content: '',
+  market: '' as Market | '',
+  symbol: '',
 })
+const journalEntrySelect = 'id, entry_date, content, ai_summary, market, symbol, created_at, updated_at'
+const legacyJournalEntrySelect = 'id, entry_date, content, ai_summary, created_at, updated_at'
 
 type ModuleKey = LayoutModuleKey
-type RouteSection = 'today' | ModuleKey | 'technical-analysis' | 'account' | 'admin'
+type RouteSection = 'today' | ModuleKey | 'technical-analysis' | 'account' | 'admin' | 'stock'
 type ThemePreference = 'light' | 'dark' | 'system'
 
 const route = useRoute()
 const routeSection = computed<RouteSection>(() => {
   const section = route.path.split('/').filter(Boolean)[0]
-  const validSections: RouteSection[] = ['news', 'portfolio', 'goals', 'snapshots', 'transactions', 'notes', 'attention', 'market', 'technical-analysis', 'account', 'admin']
+  const validSections: RouteSection[] = ['news', 'portfolio', 'goals', 'snapshots', 'transactions', 'notes', 'attention', 'market', 'technical-analysis', 'account', 'admin', 'stock']
   return validSections.includes(section as RouteSection) ? section as RouteSection : 'today'
 })
 
@@ -548,11 +587,22 @@ const routePageMeta = computed(() => {
     attention: { kicker: '需要留意', title: '哪些事想提醒自己回來看？', description: '設定一個條件，等每日收盤資料出現時再回來確認。' },
     market: { kicker: '市場背景', title: '今天的市場大概是什麼天氣？', description: '看主要指標和資料日期，先了解背景，再決定要不要做什麼。' },
     'technical-analysis': { kicker: '技術分析', title: '把價格的變化攤開來看。', description: '用日、週、月線和常見指標觀察歷史資料，最多比較三個標的。' },
+    stock: { kicker: '個股詳情', title: '把一檔標的看完整。', description: '查價格、持倉、筆記和交易紀錄，資料各自標示日期與來源。' },
     account: { kicker: '我的帳號', title: '帳號和資料，都在這裡看。', description: '確認登入、儲存方式和帳號狀態。' },
     admin: { kicker: '管理者', title: '管理帳號和系統設定。', description: '只處理使用權限與運作狀態，不查看投資內容。' },
   }
   return pages[routeSection.value]
 })
+
+const stockSelection = computed(() => stockSelectionFromPath(route.path))
+const stockRouteInvalid = computed(() => routeSection.value === 'stock' && route.path !== '/stock' && !stockSelection.value)
+const stockDetailPreferences = computed(() => quoteSourcePreferences.value)
+const {
+  quote: stockDetailQuote,
+  loading: stockDetailQuoteLoading,
+  error: stockDetailQuoteError,
+  refresh: refreshStockDetailQuote,
+} = useStockDetail(stockSelection, stockDetailPreferences)
 
 const pageKicker = computed(() => routeSection.value === 'today'
   ? todayLabel.value
@@ -572,7 +622,6 @@ const isLayoutEditing = shallowRef(false)
 const draggedModule = shallowRef<ModuleKey | null>(null)
 const dropTargetModule = shallowRef<ModuleKey | null>(null)
 const theme = shallowRef<'light' | 'dark'>('light')
-const selectedHoldingKey = shallowRef<string | null>(null)
 const moreMenuOpen = shallowRef(false)
 
 function closeMoreMenu(): void {
@@ -1172,7 +1221,6 @@ watch(() => route.fullPath, async () => {
   isLayoutEditing.value = false
   draggedModule.value = null
   dropTargetModule.value = null
-  selectedHoldingKey.value = null
   moreMenuOpen.value = false
   themeMenuOpen.value = false
   resetDashboardPointer()
@@ -1265,19 +1313,68 @@ const realizedPnlReport = computed(() => initialPortfolio.value
   ? calculateRealizedPnl(initialPortfolio.value, transactions.value, initialPortfolioDate.value, corporateEvents.value)
   : null)
 
-const selectedHolding = computed(() => {
-  if (!selectedHoldingKey.value || !portfolioSummary.value) return null
-  return portfolioSummary.value.holdings.find(
-    (holding) => holdingKey(holding.market, holding.symbol) === selectedHoldingKey.value,
+const stockDetailHolding = computed(() => {
+  const selection = stockSelection.value
+  if (!selection) return null
+  const selectionKey = holdingKey(selection.market, selection.symbol)
+  return portfolio.value.holdings.find((holding) =>
+    holdingKey(holding.market, holding.symbol) === selectionKey,
   ) ?? null
 })
 
-function openHoldingDetail(market: Market, symbol: string): void {
-  selectedHoldingKey.value = holdingKey(market, symbol)
+const stockDetailName = computed(() => stockSelection.value
+  ? holdingNames[holdingKey(stockSelection.value.market, stockSelection.value.symbol)] ?? null
+  : null)
+
+const stockDetailNotes = computed(() => stockSelection.value && currentUser.value
+  ? filterJournalEntriesForStock(journalEntries.value, stockSelection.value)
+  : [])
+
+const stockDetailTransactions = computed(() => stockSelection.value && currentUser.value
+  ? filterTransactionsForStock(transactions.value, stockSelection.value)
+  : [])
+
+const stockDetailSuggestions = computed(() => {
+  const suggestions = new Map<string, { selection: StockSelection; label: string }>()
+  for (const holding of portfolio.value.holdings) {
+    const selection = { market: holding.market, symbol: holding.symbol }
+    const key = holdingKey(selection.market, selection.symbol)
+    suggestions.set(key, {
+      selection,
+      label: `${holdingNames[key] ?? selection.symbol} · ${selection.market}`,
+    })
+  }
+  return [...suggestions.values()]
+})
+
+function openStockDetail(selection: StockSelection): void {
+  void navigateTo(stockDetailPath(selection))
 }
 
-function closeHoldingDetail(): void {
-  selectedHoldingKey.value = null
+function scrollToTodayConclusionSource(id: string): void {
+  void nextTick(() => {
+    const element = document.getElementById(id)
+    if (!element) return
+    element.scrollIntoView({
+      behavior: window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+      block: 'start',
+    })
+  })
+}
+
+function openTodayConclusionSource(source: TodayConclusionSourceRef): void {
+  if (source.sourceType === 'journal_note') {
+    scrollToTodayConclusionSource(`journal-entry-${source.sourceId}`)
+    return
+  }
+
+  const holding = /^holding:(TW|US):([A-Z0-9._-]{1,20})$/u.exec(source.sourceId)
+  if (holding) {
+    openStockDetail({ market: holding[1] as Market, symbol: holding[2] })
+    return
+  }
+
+  scrollToTodayConclusionSource(source.sourceId === 'portfolio-cash-details' ? 'portfolio-cash-details' : 'portfolio-details')
 }
 
 const THEME_STORAGE_KEY = 'investment-journal-theme'
@@ -1455,10 +1552,6 @@ function allocationColor(index: number): string {
   return allocationColors[index % allocationColors.length]
 }
 
-function holdingDetailId(market: Market, symbol: string): string {
-  return `holding-detail-${holdingKey(market, symbol).toLowerCase().replace(/[^a-z0-9]+/g, '-')}`
-}
-
 function pieSlicePath(startRatio: number, endRatio: number): string {
   const center = 110
   const radius = 109
@@ -1498,7 +1591,7 @@ const allocationSegments = computed(() => {
       segments.push({
         key,
         label: `${holdingNames[key] ?? holding.symbol} ${holding.symbol}`,
-        href: `#${holdingDetailId(holding.market, holding.symbol)}`,
+        href: stockDetailPath({ market: holding.market, symbol: holding.symbol }),
         color: allocationColor(index),
         path: pieSlicePath(start / 100, end / 100),
       })
@@ -1594,6 +1687,65 @@ function pricesForPortfolio(state: PortfolioState): Record<string, number> {
   return prices
 }
 
+async function loadWatchTechnicalSeries(
+  conditions: WatchCondition[],
+): Promise<Record<string, TechnicalSeries>> {
+  const keys = [...new Set(
+    conditions
+      .filter(needsTechnicalData)
+      .map((condition) => holdingKey(condition.market, condition.symbol)),
+  )]
+  const seriesByKey: Record<string, TechnicalSeries> = {}
+
+  for (let index = 0; index < keys.length; index += 3) {
+    const batch = keys.slice(index, index + 3)
+    try {
+      const data = await $fetch<{
+        series?: TechnicalSeries[]
+      }>('/api/technical-analysis', {
+        query: { symbols: batch.join(','), range: '1y' },
+      })
+      for (const series of data.series ?? []) seriesByKey[series.key] = series
+    } catch {
+      watchError.value = '部分技術資料目前讀不到，相關條件先顯示「尚未判定」。'
+    }
+  }
+
+  return seriesByKey
+}
+
+function watchObservation(
+  condition: WatchCondition,
+  prices: Record<string, number>,
+  dataDates: Record<string, string>,
+  technicalSeries: Record<string, TechnicalSeries>,
+  evaluatedAt: string,
+): WatchConditionObservation {
+  const key = holdingKey(condition.market, condition.symbol)
+  const timeZone = condition.market === 'US' ? 'America/New_York' : 'Asia/Taipei'
+  if (needsTechnicalData(condition)) {
+    const series = technicalSeries[key]
+    const metrics = series ? calculateWatchMetrics(series.bars) : null
+    const values = metrics ? valuesForWatchRules(condition.rules, metrics) : condition.rules.map(() => null)
+    return {
+      values,
+      dataDate: series?.dataDate ?? null,
+      evaluatedAt,
+      available: Boolean(metrics && series?.dataDate && !isDailyDataStale(series.dataDate, { timeZone })),
+    }
+  }
+
+  const value = prices[key]
+  const dataDate = dataDates[key]
+  return {
+    value,
+    values: condition.rules.map(() => value ?? null),
+    dataDate: dataDate ?? null,
+    evaluatedAt,
+    available: value !== undefined && dataDate !== undefined && !isDailyDataStale(dataDate, { timeZone }),
+  }
+}
+
 async function evaluateWatchConditions(
   prices: Record<string, number>,
   dataDates: Record<string, string>,
@@ -1605,19 +1757,17 @@ async function evaluateWatchConditions(
   watchError.value = ''
 
   try {
+    const technicalSeries = await loadWatchTechnicalSeries(watchConditions.value)
     for (const condition of watchConditions.value) {
       if (!condition.enabled) continue
 
-      const key = holdingKey(condition.market, condition.symbol)
-      const value = prices[key]
-      const dataDate = dataDates[key]
-      if (value === undefined || dataDate === undefined) continue
-
-      const evaluation = evaluateWatchCondition(condition, {
-        value,
-        dataDate,
+      const evaluation = evaluateWatchCondition(condition, watchObservation(
+        condition,
+        prices,
+        dataDates,
+        technicalSeries,
         evaluatedAt,
-      })
+      ))
       if (evaluation.next === condition) continue
 
       const { data, error } = await supabase
@@ -1626,6 +1776,7 @@ async function evaluateWatchConditions(
           evaluation_state: evaluation.next.evaluationState,
           lifecycle_state: evaluation.next.lifecycleState,
           last_value: evaluation.next.lastValue,
+          last_observation: evaluation.next.lastObservation,
           last_data_date: evaluation.next.lastDataDate,
           triggered_at: evaluation.next.triggeredAt,
           ended_at: evaluation.next.endedAt,
@@ -1648,8 +1799,8 @@ async function evaluateWatchConditions(
 
     if (triggeredSymbols.length > 0) {
       watchSuccess.value = triggeredSymbols.length === 1
-        ? `${triggeredSymbols[0]} 的價格條件已到，回「需要留意」看看。`
-        : `${triggeredSymbols.length} 個價格條件已到，回「需要留意」看看。`
+        ? `${triggeredSymbols[0]} 的留意條件已成立，回「需要留意」看看。`
+        : `${triggeredSymbols.length} 個留意條件已成立，回「需要留意」看看。`
     }
   } catch (error) {
     watchError.value = error instanceof Error ? error.message : '需要留意的條件目前無法更新'
@@ -1703,6 +1854,8 @@ function resetPreviewState(): void {
   summarizingJournalId.value = null
   journalForm.entryDate = todayInTaipei()
   journalForm.content = ''
+  journalForm.market = ''
+  journalForm.symbol = ''
   goals.value = demoGoals
   goalLoading.value = false
   goalError.value = ''
@@ -1884,6 +2037,33 @@ async function refreshTodayConclusion(): Promise<void> {
   await loadTodayConclusion()
 }
 
+function parseJournalEntry(row: {
+  id: string
+  entry_date: string
+  content: string
+  ai_summary?: unknown
+  market?: unknown
+  symbol?: unknown
+  created_at: string
+  updated_at: string
+}): JournalEntry {
+  const target = normalizeStockSelection(row.market, row.symbol)
+  return {
+    id: row.id,
+    entryDate: row.entry_date,
+    content: row.content,
+    aiSummary: typeof row.ai_summary === 'string' ? row.ai_summary : null,
+    market: target?.market ?? null,
+    symbol: target?.symbol ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+function handleJournalMarketChange(): void {
+  if (!journalForm.market) journalForm.symbol = ''
+}
+
 async function loadJournalEntries(userId: string): Promise<void> {
   if (!supabase) return
 
@@ -1891,23 +2071,24 @@ async function loadJournalEntries(userId: string): Promise<void> {
   journalError.value = ''
 
   try {
-    const { data, error } = await supabase
+    const readJournalEntries = (select: string) => supabase
       .from('journal_entries')
-      .select('id, entry_date, content, ai_summary, created_at, updated_at')
+      .select(select)
       .eq('user_id', userId)
       .order('entry_date', { ascending: false })
       .order('created_at', { ascending: false })
 
+    let { data, error } = await readJournalEntries(journalEntrySelect)
+    const targetColumnsMissing = error && (
+      error.code === '42703'
+      || error.code === 'PGRST204'
+      || (/column|schema/i.test(error.message) && /market|symbol/i.test(error.message))
+    )
+    if (targetColumnsMissing) ({ data, error } = await readJournalEntries(legacyJournalEntrySelect))
+
     if (error) throw error
 
-    journalEntries.value = (data ?? []).map((entry) => ({
-      id: entry.id,
-      entryDate: entry.entry_date,
-      content: entry.content,
-      aiSummary: typeof entry.ai_summary === 'string' ? entry.ai_summary : null,
-      createdAt: entry.created_at,
-      updatedAt: entry.updated_at,
-    }))
+    journalEntries.value = (data ?? []).map(parseJournalEntry)
   } catch (error) {
     journalError.value = error instanceof Error ? error.message : '投資筆記目前讀不到'
   } finally {
@@ -1984,7 +2165,7 @@ async function loadTodayConclusion(): Promise<void> {
 
   try {
     const headers = await aiRequestHeaders()
-    const data = await $fetch<TodayConclusion>('/api/ai/today-conclusion', {
+    const data = await $fetch<TodayConclusionApiResponse>('/api/ai/today-conclusion', {
       method: 'POST',
       headers,
       body: {
@@ -1996,7 +2177,16 @@ async function loadTodayConclusion(): Promise<void> {
         },
       },
     })
-    todayConclusion.value = { ...data, source: 'live' }
+    todayConclusion.value = {
+      conclusion: data.conclusion,
+      details: parseTodayConclusionDetails(data.details),
+      generatedAt: data.generatedAt,
+      format: data.format === 'bullets' ? 'bullets' : 'paragraph',
+      usedJournalEntryIds: Array.isArray(data.journalEntryIds)
+        ? data.journalEntryIds.filter((id): id is string => typeof id === 'string').slice(0, 8)
+        : [],
+      source: 'live',
+    }
   } catch {
     todayConclusionError.value = 'AI 今日結論目前整理不了，先顯示資料狀態。'
   } finally {
@@ -2054,9 +2244,6 @@ async function loadDailyBatchState(userId: string): Promise<void> {
       : null
 
     const saved = conclusionResult.data?.[0]
-    const details = Array.isArray(saved?.details)
-      ? saved.details.filter((detail): detail is string => typeof detail === 'string').slice(0, 8)
-      : []
     if (resolvePortfolioAiPreferences(aiPreferences.value).length === 'off') {
       todayConclusion.value = { ...disabledTodayConclusion }
       return
@@ -2064,7 +2251,7 @@ async function loadDailyBatchState(userId: string): Promise<void> {
     if (saved && typeof saved.conclusion === 'string' && saved.conclusion.trim() && typeof saved.generated_at === 'string') {
       todayConclusion.value = {
         conclusion: saved.conclusion,
-        details,
+        details: parseTodayConclusionDetails(saved.details),
         generatedAt: saved.generated_at,
         format: saved.summary_format === 'bullets' ? 'bullets' : 'paragraph',
         usedJournalEntryIds: Array.isArray(saved.journal_entry_ids)
@@ -2530,7 +2717,7 @@ function cancelWatchForm(): void {
   watchError.value = ''
 }
 
-async function saveWatchCondition(draft: WatchConditionDraft): Promise<void> {
+async function saveWatchCondition(draft: WatchConditionDraftInput): Promise<void> {
   watchError.value = ''
   watchSuccess.value = ''
 
@@ -2655,6 +2842,13 @@ async function saveJournalEntry(): Promise<void> {
     journalError.value = '請填寫日期和筆記內容。'
     return
   }
+  const hasJournalMarket = Boolean(journalForm.market)
+  const hasJournalSymbol = Boolean(journalForm.symbol.trim())
+  const journalTarget = normalizeStockSelection(journalForm.market, journalForm.symbol)
+  if (hasJournalMarket !== hasJournalSymbol || (hasJournalMarket && !journalTarget)) {
+    journalError.value = '關聯標的請同時選擇市場與代號，代號限 1–20 碼。'
+    return
+  }
 
   journalSaving.value = true
 
@@ -2666,6 +2860,8 @@ async function saveJournalEntry(): Promise<void> {
     const payload = {
       entry_date: journalForm.entryDate,
       content: trimmedContent,
+      market: journalTarget?.market ?? null,
+      symbol: journalTarget?.symbol ?? null,
       ...(editingEntry && editingEntry.content !== trimmedContent
         ? { ai_summary: null }
         : {}),
@@ -2682,19 +2878,12 @@ async function saveJournalEntry(): Promise<void> {
           user_id: currentUser.value.id,
         })
     const { data, error } = await request
-      .select('id, entry_date, content, ai_summary, created_at, updated_at')
+      .select(journalEntrySelect)
       .single()
 
     if (error) throw error
 
-    const savedEntry: JournalEntry = {
-      id: data.id,
-      entryDate: data.entry_date,
-      content: data.content,
-      aiSummary: typeof data.ai_summary === 'string' ? data.ai_summary : null,
-      createdAt: data.created_at,
-      updatedAt: data.updated_at,
-    }
+    const savedEntry = parseJournalEntry(data)
     journalEntries.value = editingJournalId.value
       ? journalEntries.value.map((entry) =>
           entry.id === savedEntry.id ? savedEntry : entry,
@@ -2733,20 +2922,13 @@ async function summarizeJournalEntry(entry: JournalEntry): Promise<void> {
       .eq('id', entry.id)
       .eq('user_id', currentUser.value.id)
       .eq('content', entry.content)
-      .select('id, entry_date, content, ai_summary, created_at, updated_at')
+      .select(journalEntrySelect)
       .maybeSingle()
 
     if (error) throw error
     if (!data) throw new Error('這篇筆記剛被修改，請重新整理後再產生摘要。')
 
-    const savedEntry: JournalEntry = {
-      id: data.id,
-      entryDate: data.entry_date,
-      content: data.content,
-      aiSummary: typeof data.ai_summary === 'string' ? data.ai_summary : null,
-      createdAt: data.created_at,
-      updatedAt: data.updated_at,
-    }
+    const savedEntry = parseJournalEntry(data)
     journalEntries.value = journalEntries.value.map((item) =>
       item.id === savedEntry.id ? savedEntry : item,
     )
@@ -2764,12 +2946,16 @@ function startJournalEdit(entry: JournalEntry): void {
   editingJournalId.value = entry.id
   journalForm.entryDate = entry.entryDate
   journalForm.content = entry.content
+  journalForm.market = entry.market ?? ''
+  journalForm.symbol = entry.symbol ?? ''
 }
 
 function cancelJournalEdit(): void {
   editingJournalId.value = null
   journalForm.entryDate = todayInTaipei()
   journalForm.content = ''
+  journalForm.market = ''
+  journalForm.symbol = ''
 }
 
 async function deleteJournalEntry(entry: JournalEntry): Promise<void> {
@@ -3872,6 +4058,7 @@ onUnmounted(() => {
           <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'portfolio' }" to="/portfolio" :aria-current="routeSection === 'portfolio' ? 'page' : undefined">我的投資</NuxtLink>
           <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'goals' }" to="/goals" :aria-current="routeSection === 'goals' ? 'page' : undefined">生活目標</NuxtLink>
           <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'notes' }" to="/notes" :aria-current="routeSection === 'notes' ? 'page' : undefined">投資筆記</NuxtLink>
+          <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'stock' }" to="/stock" :aria-current="routeSection === 'stock' ? 'page' : undefined">個股詳情</NuxtLink>
           <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'market' }" to="/market" :aria-current="routeSection === 'market' ? 'page' : undefined">市場背景</NuxtLink>
           <div
             class="more-menu"
@@ -4063,6 +4250,24 @@ onUnmounted(() => {
           :current-user-id="currentUser?.id ?? null"
         />
         <TechnicalAnalysisView v-if="routeSection === 'technical-analysis'" />
+        <StockDetailView
+          v-if="routeSection === 'stock'"
+          :selection="stockSelection"
+          :invalid-route="stockRouteInvalid"
+          :suggestions="stockDetailSuggestions"
+          :name="stockDetailName"
+          :holding="stockDetailHolding"
+          :quote="stockDetailQuote"
+          :quote-loading="stockDetailQuoteLoading"
+          :quote-error="stockDetailQuoteError"
+          :notes="stockDetailNotes"
+          :transactions="stockDetailTransactions"
+          :authenticated="Boolean(currentUser)"
+          :preview="isPreviewPortfolio"
+          :data-loading="dataLoading"
+          @search="openStockDetail"
+          @refresh="refreshStockDetailQuote"
+        />
         <UiCard
           as="section"
           v-if="shouldRenderModule('summary')"
@@ -4108,15 +4313,11 @@ onUnmounted(() => {
           <p v-else-if="dailyDataStatus?.message" class="summary-note summary-warning" role="status">{{ dailyDataStatus.message }}</p>
           <p v-else-if="todayConclusionError || todayConclusionFreshnessMessage" class="summary-note summary-warning" role="status">{{ todayConclusionError || todayConclusionFreshnessMessage }}</p>
           <p v-else class="summary-note">這裡只整理目前有的資料；要不要交易，由你自己決定。</p>
-          <details v-if="todayConclusion.details.length > 0" class="summary-details">
-            <summary>看完整整理</summary>
-            <ul v-if="todayConclusion.format === 'bullets'">
-              <li v-for="detail in todayConclusion.details" :key="detail">{{ detail }}</li>
-            </ul>
-            <div v-else class="summary-paragraphs">
-              <p v-for="detail in todayConclusion.details" :key="detail">{{ detail }}</p>
-            </div>
-          </details>
+          <AiConclusionTrace
+            :details="todayConclusion.details"
+            :format="todayConclusion.format"
+            @open-source="openTodayConclusionSource"
+          />
           <details v-if="todayConclusion.usedJournalEntryIds.length > 0" class="summary-details">
             <summary>本次使用的投資筆記（{{ todayConclusion.usedJournalEntryIds.length }} 則）</summary>
             <ul>
@@ -4213,7 +4414,6 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <template v-if="!selectedHolding">
             <div class="portfolio-rate" role="status">
               <template v-if="exchangeRate && effectiveUsdToTwd">
                 <span>匯率 1 USD = {{ formatExchangeRate(effectiveUsdToTwd) }} TWD</span>
@@ -4272,14 +4472,12 @@ onUnmounted(() => {
 
             <div id="portfolio-details" class="portfolio-details">
               <div v-if="portfolioSummary.holdings.length > 0" class="holdings">
-                <button
+                <NuxtLink
                   v-for="holding in portfolioSummary.holdings"
-                  :id="holdingDetailId(holding.market, holding.symbol)"
                   :key="holdingKey(holding.market, holding.symbol)"
-                  type="button"
+                  :to="stockDetailPath({ market: holding.market, symbol: holding.symbol })"
                   class="holding holding-clickable"
                   :aria-label="`查看 ${holding.symbol} 的個股明細`"
-                  @click="openHoldingDetail(holding.market, holding.symbol)"
                 >
                   <div>
                     <strong>{{ holdingNames[holdingKey(holding.market, holding.symbol)] ?? holding.symbol }}</strong>
@@ -4294,7 +4492,7 @@ onUnmounted(() => {
                     <span>占比 {{ formatPercent(holding.allocation) }}</span>
                     <span>未實現 {{ formatSignedMoney(holding.unrealizedPnl, holding.currency) }}</span>
                   </div>
-                </button>
+                </NuxtLink>
               </div>
               <p v-else class="portfolio-empty-copy">還沒有持股；完成第一筆買入後，會在這裡看到。</p>
               <div id="portfolio-cash-details" class="holding cash-detail">
@@ -4311,41 +4509,10 @@ onUnmounted(() => {
             <p class="footnote">每檔持股用原始幣別顯示；總額和配置會換算成{{ currencyLabel(portfolioSummary.displayCurrency) }}。</p>
             </template>
             <p v-else class="data-status" role="status">匯率還沒取得，暫時算不出投資組合總額；取得後會自動更新。</p>
-            </template>
             <p v-if="quoteLoading" class="data-status" role="status">正在更新行情…</p>
             <p v-else-if="quoteError" class="data-warning" role="status">{{ quoteError }}</p>
             <p v-else-if="quoteFreshnessMessage" class="data-warning" role="status">{{ quoteFreshnessMessage }}</p>
             <p v-else-if="quoteUpdatedAt" class="footnote">行情更新於 {{ formatTransactionDate(quoteUpdatedAt) }}；來源：{{ quoteSourceLabel }}；收盤後會顯示最近一筆可用價格。</p>
-            </template>
-
-            <template v-else>
-            <div class="stock-detail">
-              <button class="back-link" type="button" @click="closeHoldingDetail">返回我的投資</button>
-              <p class="page-kicker">{{ selectedHolding.market === 'TW' ? '台股 TW' : '美股 US' }}</p>
-              <h2 class="stock-detail-title">{{ selectedHolding.symbol }} {{ holdingNames[holdingKey(selectedHolding.market, selectedHolding.symbol)] ?? '' }}</h2>
-              <p class="page-intro-meta">資料日期 {{ formatQuoteDataDate(quoteDataDates[holdingKey(selectedHolding.market, selectedHolding.symbol)]) }} · 來源 {{ quoteSources[holdingKey(selectedHolding.market, selectedHolding.symbol)] ?? '尚未取得' }}</p>
-
-              <div class="detail-price-card">
-                <div class="detail-price">
-                  <strong>{{ formatMoney(selectedHolding.currentPrice, selectedHolding.currency) }}</strong>
-                  <span :class="selectedHolding.unrealizedPnl >= 0 ? 'positive' : 'negative'">累積 {{ formatSignedMoney(selectedHolding.unrealizedPnl, selectedHolding.currency) }}</span>
-                </div>
-                <p class="chart-caption">目前串接的行情來源只提供即時價格，還沒有逐日歷史股價；這裡先不畫走勢圖，等之後串上歷史股價來源再補上。</p>
-              </div>
-
-              <section class="section-block">
-                <p class="section-label">我的持倉</p>
-                <div class="detail-stats">
-                  <div class="detail-stat-row"><span>持有股數</span><strong>{{ formatQuantity(selectedHolding.quantity) }} 股</strong></div>
-                  <div class="detail-stat-row"><span>平均成本</span><strong>{{ formatMoney(selectedHolding.averageCost, selectedHolding.currency) }}</strong></div>
-                  <div class="detail-stat-row"><span>市值</span><strong>{{ formatMoney(selectedHolding.marketValue, selectedHolding.currency) }}</strong></div>
-                  <div class="detail-stat-row"><span>未實現損益</span><strong :class="selectedHolding.unrealizedPnl >= 0 ? 'positive' : 'negative'">{{ formatSignedMoney(selectedHolding.unrealizedPnl, selectedHolding.currency) }}</strong></div>
-                  <div class="detail-stat-row"><span>占投資組合</span><strong>{{ formatPercent(selectedHolding.allocation) }}</strong></div>
-                  <div class="detail-stat-row"><span>行情狀態</span><strong>{{ quoteSourceStatus(holdingKey(selectedHolding.market, selectedHolding.symbol)) }}</strong></div>
-                </div>
-              </section>
-              <button class="text-link" type="button" @click="closeHoldingDetail">返回我的投資</button>
-            </div>
             </template>
           </section>
 
@@ -4631,6 +4798,21 @@ onUnmounted(() => {
               <label for="journal-date">日期</label>
               <input id="journal-date" v-model="journalForm.entryDate" type="date" required>
             </div>
+            <div class="journal-target-fields">
+              <div class="journal-field">
+                <label for="journal-market">關聯標的（可不填）</label>
+                <select id="journal-market" v-model="journalForm.market" @change="handleJournalMarketChange">
+                  <option value="">不指定標的</option>
+                  <option value="TW">台股 TW</option>
+                  <option value="US">美股 US</option>
+                </select>
+              </div>
+              <div class="journal-field">
+                <label for="journal-symbol">股票／ETF 代號</label>
+                <input id="journal-symbol" v-model="journalForm.symbol" type="text" maxlength="20" autocomplete="off" spellcheck="false" :disabled="!journalForm.market" placeholder="例如 2330 或 VOO">
+              </div>
+              <p class="journal-target-help">關聯後會在個股詳情集中顯示；不指定也可以。</p>
+            </div>
             <div class="journal-field journal-content-field">
               <label for="journal-content">今天想留下什麼？</label>
               <textarea id="journal-content" v-model="journalForm.content" rows="4" maxlength="2000" placeholder="例如：今天沒有交易，但我發現自己看到下跌時有點焦慮。" required></textarea>
@@ -4650,9 +4832,10 @@ onUnmounted(() => {
           <p v-if="journalSuccess" class="form-message form-message-success" role="status">{{ journalSuccess }}</p>
 
           <div v-if="journalEntries.length > 0" class="journal-list">
-            <article v-for="entry in journalEntries" :key="entry.id" class="journal-entry">
+            <article :id="`journal-entry-${entry.id}`" v-for="entry in journalEntries" :key="entry.id" class="journal-entry">
               <div class="journal-entry-head">
                 <time :datetime="entry.entryDate">{{ formatJournalDate(entry.entryDate) }}</time>
+                <span>{{ entry.market && entry.symbol ? `${entry.market === 'TW' ? '台股' : '美股'} · ${entry.symbol}` : '未指定標的' }}</span>
                 <span>更新於 {{ formatTransactionDate(entry.updatedAt) }}</span>
               </div>
               <p>{{ entry.content }}</p>
@@ -5172,7 +5355,7 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
 .holding {
   display: flex; align-items: flex-start; justify-content: space-between; gap: 20px;
   width: 100%; padding: 16px 4px; border-top: .5px solid var(--line);
-  background: transparent; text-align: left; font: inherit; color: inherit;
+  background: transparent; text-align: left; font: inherit; color: inherit; text-decoration: none;
 }
 .holding:first-child, .portfolio-details > .holdings > .holding:first-child { border-top: 0; }
 .holding-clickable { transition: background .14s ease; cursor: var(--cur-expand); }
@@ -5185,18 +5368,6 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
 .holding-value span { color: var(--muted); font-family: var(--mono); font-size: 10px; }
 .cash-detail { cursor: default; }
 .portfolio-empty-copy, .transaction-empty-copy { margin: 16px 4px; color: var(--muted); font-size: 13px; }
-
-/* ---------- 個股明細 ---------- */
-.stock-detail { padding-top: 4px; }
-.stock-detail-title { margin: 4px 0 6px; font-size: 24px; }
-.detail-price-card { margin-top: 16px; padding: 20px 0; border-top: .5px solid var(--line); border-bottom: .5px solid var(--line); }
-.detail-price { display: flex; align-items: baseline; gap: 16px; flex-wrap: wrap; }
-.detail-price strong { font-family: var(--mono); font-size: 30px; font-weight: 450; letter-spacing: -.02em; }
-.chart-caption { margin: 12px 0 0; color: var(--muted); font-size: 12px; line-height: 1.7; }
-.detail-stats { overflow: hidden; border-top: .5px solid var(--line); }
-.detail-stat-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 4px; border-top: .5px solid var(--line); font-size: 12px; color: var(--muted); }
-.detail-stat-row:first-child { border-top: 0; }
-.detail-stat-row strong { color: var(--ink); font-family: var(--mono); font-weight: 500; font-size: 12px; }
 
 /* ---------- 表單共用（交易／現金股利／起始資產／需要留意） ---------- */
 .trade-form, .cash-dividend-form, .initial-portfolio-form {
@@ -5262,7 +5433,9 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
 .journal-intro { margin: 0 0 16px; color: var(--muted); font-size: 13px; }
 .journal-form { display: grid; grid-template-columns: 140px 1fr; gap: 14px; margin-bottom: 20px; padding: 18px; border: .5px solid var(--line); border-radius: var(--radius); background: var(--canvas); }
 .journal-field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); }
-.journal-field input, .journal-field textarea { padding: 9px 10px; border: .5px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--ink); resize: vertical; }
+.journal-field input, .journal-field select, .journal-field textarea { padding: 9px 10px; border: .5px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--ink); resize: vertical; }
+.journal-target-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.journal-target-help { grid-column: 1 / -1; margin: 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
 .journal-content-field { grid-column: 1 / -1; }
 .journal-list { display: flex; flex-direction: column; }
 .journal-entry { padding: 18px 0; border-top: .5px solid var(--line); }
@@ -5303,5 +5476,6 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
   .holding { flex-direction: column; align-items: flex-start; gap: 8px; }
   .holding-value { align-items: flex-start; text-align: left; }
   .journal-form { grid-template-columns: 1fr; }
+  .journal-target-fields { grid-template-columns: 1fr; }
 }
 </style>

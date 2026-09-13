@@ -38,9 +38,25 @@ import {
   type TodayConclusionContext,
   type TodayConclusionResult,
 } from '../../utils/today-conclusion'
+import {
+  calculateWatchMetrics,
+  evaluateWatchCondition,
+  needsTechnicalData,
+  parseWatchConditionRow,
+  valuesForWatchRules,
+  type WatchCondition,
+  type WatchConditionObservation,
+} from '../../../app/utils/watch-conditions'
+import {
+  fetchHistoricalTechnicalSeries,
+  type HistoricalTechnicalRequest,
+  type HistoricalTechnicalSeries,
+} from '../../utils/technical-analysis'
+import type { TechnicalMarket } from '../../../app/utils/technical-analysis'
 
 const JOB_NAME = 'investment-journal-daily-batch'
 const assetSnapshotSelect = 'id, snapshot_date, base_currency, usd_to_twd, exchange_rate_date, exchange_rate_source, total_value, total_unrealized_pnl, stock_value, cash_value, source, change_breakdown, created_at'
+const watchConditionSelect = 'id, market, symbol, target_type, condition_type, threshold, definition, trigger_mode, frequency, enabled, evaluation_state, lifecycle_state, last_value, last_observation, last_data_date, triggered_at, ended_at, viewed_at, created_at, updated_at'
 
 type JobStatus = 'running' | 'success' | 'partial' | 'failed'
 type DataStageStatus = 'pending' | 'success' | 'partial' | 'failed' | 'skipped'
@@ -141,6 +157,134 @@ async function readJournalEntries(client: SupabaseClient, userId: string): Promi
     entryDate: entry.entry_date,
     content: String(entry.content).trim().slice(0, 500),
   }))
+}
+
+async function readWatchConditions(client: SupabaseClient): Promise<Map<string, WatchCondition[]>> {
+  const { data, error } = await client
+    .from('watch_conditions')
+    .select(`user_id, ${watchConditionSelect}`)
+    .eq('enabled', true)
+
+  if (error) throw error
+
+  const conditionsByUser = new Map<string, WatchCondition[]>()
+  for (const row of data ?? []) {
+    const userId = typeof row.user_id === 'string' ? row.user_id : ''
+    if (!userId) throw new Error('留意條件缺少使用者編號')
+    const condition = parseWatchConditionRow(row)
+    const conditions = conditionsByUser.get(userId) ?? []
+    conditions.push(condition)
+    conditionsByUser.set(userId, conditions)
+  }
+  return conditionsByUser
+}
+
+async function loadWatchTechnicalSeries(
+  conditions: WatchCondition[],
+  finmindToken: string | undefined,
+): Promise<Map<string, HistoricalTechnicalSeries>> {
+  const requests = [...new Map(
+    conditions
+      .filter(needsTechnicalData)
+      .map((condition) => {
+        const key = holdingKey(condition.market, condition.symbol)
+        return [key, {
+          market: condition.market satisfies TechnicalMarket,
+          symbol: condition.symbol,
+          range: '1y',
+        } satisfies HistoricalTechnicalRequest] as const
+      }),
+  ).values()]
+  const seriesByKey = new Map<string, HistoricalTechnicalSeries>()
+
+  // ponytail: batches of three match the public technical endpoint; queue workers if watch volume grows.
+  for (let index = 0; index < requests.length; index += 3) {
+    const results = await Promise.all(
+      requests.slice(index, index + 3).map((request) => fetchHistoricalTechnicalSeries(request, { finmindToken })),
+    )
+    for (const series of results) {
+      if (series) seriesByKey.set(series.key, series)
+    }
+  }
+
+  return seriesByKey
+}
+
+function watchObservation(
+  condition: WatchCondition,
+  prices: Record<string, number>,
+  dataDates: Record<string, string>,
+  technicalSeries: Map<string, HistoricalTechnicalSeries>,
+  evaluatedAt: string,
+): WatchConditionObservation {
+  const key = holdingKey(condition.market, condition.symbol)
+  const timeZone = condition.market === 'US' ? 'America/New_York' : 'Asia/Taipei'
+  if (needsTechnicalData(condition)) {
+    const series = technicalSeries.get(key)
+    const metrics = series ? calculateWatchMetrics(series.bars) : null
+    return {
+      values: metrics ? valuesForWatchRules(condition.rules, metrics) : condition.rules.map(() => null),
+      dataDate: series?.dataDate ?? null,
+      evaluatedAt,
+      available: Boolean(metrics && series?.dataDate && !isDailyDataStale(series.dataDate, { timeZone })),
+    }
+  }
+
+  const value = prices[key]
+  const dataDate = dataDates[key]
+  return {
+    value,
+    values: condition.rules.map(() => value ?? null),
+    dataDate: dataDate ?? null,
+    evaluatedAt,
+    available: value !== undefined && dataDate !== undefined && !isDailyDataStale(dataDate, { timeZone }),
+  }
+}
+
+async function evaluateWatchConditions(
+  client: SupabaseClient,
+  userId: string,
+  conditions: WatchCondition[],
+  prices: Record<string, number>,
+  dataDates: Record<string, string>,
+  technicalSeries: Map<string, HistoricalTechnicalSeries>,
+  evaluatedAt: string,
+): Promise<string[]> {
+  const triggeredSymbols: string[] = []
+  for (const condition of conditions) {
+    const evaluation = evaluateWatchCondition(condition, watchObservation(
+      condition,
+      prices,
+      dataDates,
+      technicalSeries,
+      evaluatedAt,
+    ))
+    if (evaluation.next === condition) continue
+
+    const { error } = await client
+      .from('watch_conditions')
+      .update({
+        evaluation_state: evaluation.next.evaluationState,
+        lifecycle_state: evaluation.next.lifecycleState,
+        last_value: evaluation.next.lastValue,
+        last_observation: evaluation.next.lastObservation,
+        last_data_date: evaluation.next.lastDataDate,
+        triggered_at: evaluation.next.triggeredAt,
+        ended_at: evaluation.next.endedAt,
+        viewed_at: evaluation.next.viewedAt,
+        updated_at: evaluatedAt,
+      })
+      .eq('id', condition.id)
+      .eq('user_id', userId)
+
+    if (error) throw error
+    if (evaluation.event === 'triggered') triggeredSymbols.push(condition.symbol)
+  }
+  return triggeredSymbols
+}
+
+function appendWatchMessage(message: string | null, watchMessage: string | null): string | null {
+  return [message, watchMessage].filter(Boolean).join('；') || null
 }
 
 function toNumber(value: number): number {
@@ -424,6 +568,8 @@ export default defineEventHandler(async (event) => {
     if (error) throw error
 
     const portfolios = (data ?? []) as PortfolioRow[]
+    const watchConditionsByUser = await readWatchConditions(client)
+    const activeWatchConditions = [...watchConditionsByUser.values()].flat()
     const aiPreferencesByUser = await readAiPreferences(client)
     const pendingUpdatedAt = new Date().toISOString()
     if (portfolios.length > 0) {
@@ -461,12 +607,16 @@ export default defineEventHandler(async (event) => {
       }
     }
 
-    const quoteRequests = [...new Map(
-      parsed.flatMap(({ state }) => state.holdings.map((holding) => {
+    const quoteRequests = [...new Map([
+      ...parsed.flatMap(({ state }) => state.holdings.map((holding) => {
         const key = holdingKey(holding.market, holding.symbol)
         return [key, { market: holding.market, symbol: holding.symbol } satisfies QuoteRequest] as const
       })),
-    ).values()]
+      ...activeWatchConditions.map((condition) => {
+        const key = holdingKey(condition.market, condition.symbol)
+        return [key, { market: condition.market, symbol: condition.symbol } satisfies QuoteRequest] as const
+      }),
+    ]).values()]
     const quoteResults = await fetchMarketQuotes(quoteRequests, {
       fugleApiKey: config.fugleApiKey,
       finmindToken: config.finmindToken,
@@ -476,6 +626,7 @@ export default defineEventHandler(async (event) => {
     const quotes = new Map(quoteResults.map((result) => [result.key, result]))
     const { prices, dataDates, sources } = buildQuoteMaps(quoteResults)
     const fetchedAt = new Date().toISOString()
+    const watchTechnicalSeries = await loadWatchTechnicalSeries(activeWatchConditions, config.finmindToken)
     const parsedByUser = new Map(parsed.map((portfolio) => [portfolio.userId, portfolio]))
     const invalidByUser = new Map(invalid.map((portfolio) => [portfolio.userId, portfolio]))
     let exchangeRate: ExchangeRateData | null = null
@@ -539,6 +690,28 @@ export default defineEventHandler(async (event) => {
       const userSources = Object.fromEntries(
         userQuoteKeys.filter((key) => sources[key]).map((key) => [key, sources[key]]),
       )
+      let watchStatusMessage: string | null = null
+      const userWatchConditions = watchConditionsByUser.get(portfolio.user_id) ?? []
+      if (userWatchConditions.length > 0) {
+        try {
+          const triggeredSymbols = await evaluateWatchConditions(
+            client,
+            portfolio.user_id,
+            userWatchConditions,
+            prices,
+            dataDates,
+            watchTechnicalSeries,
+            fetchedAt,
+          )
+          if (triggeredSymbols.length > 0) {
+            watchStatusMessage = triggeredSymbols.length === 1
+              ? `${triggeredSymbols[0]} 的留意條件已成立。`
+              : `${triggeredSymbols.length} 個留意條件已成立。`
+          }
+        } catch (error) {
+          watchStatusMessage = `留意條件未更新：${errorMessage(error)}`
+        }
+      }
       const staleQuoteLabels = userQuoteKeys
         .filter((key) => isDailyDataStale(userDataDates[key], {
           timeZone: key.startsWith('US:') ? 'America/New_York' : 'Asia/Taipei',
@@ -559,7 +732,7 @@ export default defineEventHandler(async (event) => {
           missingSymbols,
           quoteDataDates: userDataDates,
           quoteSources: userSources,
-          message: `資料尚未更新：行情資料不完整，暫不保存資產快照與 AI 結論：${missingSymbols.join('、')}`,
+          message: appendWatchMessage(`資料尚未更新：行情資料不完整，暫不保存資產快照與 AI 結論：${missingSymbols.join('、')}`, watchStatusMessage),
         })
         continue
       }
@@ -578,7 +751,7 @@ export default defineEventHandler(async (event) => {
           missingSymbols: [],
           quoteDataDates: userDataDates,
           quoteSources: userSources,
-          message: `資料尚未更新：${exchangeRateWarning ?? '匯率目前無法取得，含美元資產的快照與 AI 結論暫不保存。'}`,
+          message: appendWatchMessage(`資料尚未更新：${exchangeRateWarning ?? '匯率目前無法取得，含美元資產的快照與 AI 結論暫不保存。'}`, watchStatusMessage),
         })
         continue
       }
@@ -619,7 +792,7 @@ export default defineEventHandler(async (event) => {
           missingSymbols: [],
           quoteDataDates: userDataDates,
           quoteSources: userSources,
-          message: `資產快照保存失敗：${errorMessage(error)}`,
+          message: appendWatchMessage(`資產快照保存失敗：${errorMessage(error)}`, watchStatusMessage),
         })
         continue
       }
@@ -639,7 +812,7 @@ export default defineEventHandler(async (event) => {
           missingSymbols: [],
           quoteDataDates: userDataDates,
           quoteSources: userSources,
-          message: 'AI 今日結論依帳號設定關閉，原始資料已保存。',
+          message: appendWatchMessage('AI 今日結論依帳號設定關閉，原始資料已保存。', watchStatusMessage),
         })
         continue
       }
@@ -671,7 +844,7 @@ export default defineEventHandler(async (event) => {
           missingSymbols: [],
           quoteDataDates: userDataDates,
           quoteSources: userSources,
-          message: rateWarning,
+          message: appendWatchMessage(rateWarning, watchStatusMessage),
         })
       } catch (error) {
         counts.partial += 1
@@ -689,6 +862,7 @@ export default defineEventHandler(async (event) => {
           message: [
             exchangeRateWarning && hasForeignCurrency ? exchangeRateWarning : null,
             `AI 結論未保存：${errorMessage(error)}`,
+            watchStatusMessage,
           ].filter(Boolean).join('；'),
         })
       }

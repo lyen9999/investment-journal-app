@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { describeWatchCondition } from '../../utils/watch-conditions'
 import type { WatchCondition } from '../../utils/watch-conditions'
 
 const props = defineProps<{
@@ -42,21 +43,21 @@ function targetLabel(condition: WatchCondition): string {
   return condition.targetType === 'holding' ? '持有中' : '觀察中'
 }
 
-function conditionPhrase(condition: WatchCondition): string {
-  return condition.conditionType === 'price_below' ? '低於' : '高於'
-}
-
 function stateLabel(condition: WatchCondition): string {
   if (!condition.enabled) return '已停用'
+  if (condition.evaluationState === 'undetermined') return '尚未判定'
   if (condition.evaluationState === 'attention') {
     return condition.viewedAt ? '需要留意・已看過' : '需要留意・還沒看'
   }
-  if (condition.lifecycleState === 'ended') return '已結束'
+  if (condition.lifecycleState === 'ended') {
+    return condition.frequency === 'once' ? '單次已完成' : '已結束'
+  }
   return '尚未觸發'
 }
 
 function stateClass(condition: WatchCondition): string {
   if (!condition.enabled) return 'watch-state-disabled'
+  if (condition.evaluationState === 'undetermined') return 'watch-state-undetermined'
   if (condition.evaluationState === 'attention') return 'watch-state-attention'
   if (condition.lifecycleState === 'ended') return 'watch-state-ended'
   return 'watch-state-normal'
@@ -71,15 +72,16 @@ function conditionDescription(condition: WatchCondition): string {
   const currentLabel = price === undefined
     ? '目前還沒有可用價格'
     : `目前可用價格 ${formatPrice(price, condition.market)}`
-  const thresholdLabel = `${conditionPhrase(condition)} ${formatPrice(condition.threshold, condition.market)}`
-
-  if (condition.lifecycleState === 'ended') {
-    return `條件已解除；${currentLabel}。`
+  if (condition.evaluationState === 'undetermined') {
+    return `目前資料不足或已過期，先不判定；${currentLabel}。`
   }
   if (condition.evaluationState === 'attention') {
-    return `最近一筆每日收盤價已${thresholdLabel}；${currentLabel}。`
+    return `${describeWatchCondition(condition)} ${currentLabel}。`
   }
-  return `每日收盤價${thresholdLabel}時會標記；${currentLabel}。`
+  if (condition.lifecycleState === 'ended') {
+    return `這次留意已結束；${currentLabel}。`
+  }
+  return `${describeWatchCondition(condition)} ${currentLabel}。`
 }
 
 function dataLabel(condition: WatchCondition): string {
@@ -97,7 +99,7 @@ function dataLabel(condition: WatchCondition): string {
           <span class="watch-dot" :class="stateClass(condition)" aria-hidden="true"></span>
           <div>
             <strong>{{ targetLabel(condition) }} · {{ condition.symbol }}</strong>
-            <span>{{ condition.market === 'TW' ? '台股' : '美股' }} · 價格條件</span>
+            <span>{{ condition.market === 'TW' ? '台股' : '美股' }} · {{ condition.rules.length > 1 ? '複合條件' : '留意條件' }}</span>
           </div>
         </div>
         <span class="watch-state" :class="stateClass(condition)">{{ stateLabel(condition) }}</span>
@@ -105,7 +107,7 @@ function dataLabel(condition: WatchCondition): string {
       <p class="watch-description">{{ conditionDescription(condition) }}</p>
       <div class="watch-meta">
         <span>{{ dataLabel(condition) }}</span>
-        <span v-if="condition.lastValue !== null">最近一次判定價格 {{ formatPrice(condition.lastValue, condition.market) }}</span>
+        <span v-if="condition.lastValue !== null">最近一次判定數值 {{ condition.lastValue.toLocaleString('en-US', { maximumFractionDigits: 4 }) }}</span>
         <span v-if="props.quoteUpdatedAt">行情更新於 {{ formatDateTime(props.quoteUpdatedAt) }}</span>
       </div>
       <div v-if="props.editable" class="watch-actions">
@@ -129,7 +131,7 @@ function dataLabel(condition: WatchCondition): string {
       </div>
     </article>
   </div>
-  <p v-else class="watch-empty-copy">還沒有需要留意的條件；可以先記下一個價格，之後每天回來看看。</p>
+  <p v-else class="watch-empty-copy">還沒有需要留意的條件；可以先記下一組價格、漲跌幅或技術指標，之後每天回來看看。</p>
 </template>
 
 <style scoped>
@@ -186,6 +188,7 @@ function dataLabel(condition: WatchCondition): string {
 
 .watch-dot.watch-state-attention { background: var(--sun); }
 .watch-dot.watch-state-ended { background: var(--quiet); }
+.watch-dot.watch-state-undetermined { background: var(--line); }
 .watch-dot.watch-state-disabled { background: var(--line); }
 
 .watch-state {
@@ -199,6 +202,7 @@ function dataLabel(condition: WatchCondition): string {
 
 .watch-state-attention { color: var(--terracotta); }
 .watch-state-ended,
+.watch-state-undetermined,
 .watch-state-disabled { color: var(--quiet); }
 
 .watch-description {

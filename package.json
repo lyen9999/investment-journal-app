@@ -20,9 +20,12 @@
     "check:layouts": "node --experimental-strip-types scripts/check-layouts.ts",
     "check:quote-sources": "node --experimental-strip-types scripts/check-quote-sources.ts",
     "check:technical-analysis": "node --experimental-strip-types scripts/check-technical-analysis.ts",
+    "check:watch-conditions": "node --experimental-strip-types scripts/check-watch-conditions.ts",
     "check:ai-preferences": "node --experimental-strip-types scripts/check-ai-preferences.ts",
+    "check:ai-traceability": "node --experimental-strip-types scripts/check-ai-traceability.ts",
     "check:account": "node --experimental-strip-types scripts/check-account.ts",
-    "check:journal": "node --experimental-strip-types scripts/check-journal.ts"
+    "check:journal": "node --experimental-strip-types scripts/check-journal.ts",
+    "check:stock-detail": "node --experimental-strip-types scripts/check-stock-detail.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.112.3",
