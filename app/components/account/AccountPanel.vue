@@ -54,7 +54,7 @@ onMounted(() => void load())
 </script>
 
 <template>
-  <section class="account-panel" aria-labelledby="account-title">
+  <section class="account-status-card" aria-labelledby="account-title">
     <div class="account-panel-head">
       <div>
         <p class="account-kicker">帳號設定</p>
@@ -97,10 +97,10 @@ onMounted(() => void load())
 </template>
 
 <style scoped>
-.account-panel { grid-column: 1 / -1; padding: 24px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.account-status-card { grid-column: 1 / -1; padding: 24px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
 .account-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
 .account-kicker { margin: 0 0 6px; color: var(--quiet); font-size: 11px; }
-.account-panel h2 { margin: 0; color: var(--foreground, var(--ink)); font-size: 22px; }
+.account-status-card h2 { margin: 0; color: var(--foreground, var(--ink)); font-size: 22px; }
 .account-status { padding: 5px 9px; border-radius: 999px; font-size: 11px; font-weight: 700; white-space: nowrap; }
 .account-status-active { background: var(--green-soft); color: var(--green); }
 .account-status-disabled { background: var(--terracotta-soft); color: var(--terracotta); }
@@ -126,7 +126,7 @@ onMounted(() => void load())
 .account-delete-controls button:hover { background: var(--terracotta-soft); }
 .account-delete-controls button:disabled { opacity: .55; cursor: not-allowed; }
 @media (max-width: 700px) {
-  .account-panel { padding: 18px; }
+  .account-status-card { padding: 18px; }
   .account-details { grid-template-columns: 1fr; }
   .account-danger-zone { flex-direction: column; }
   .account-delete-controls { min-width: 0; }

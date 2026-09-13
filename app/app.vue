@@ -4205,6 +4205,7 @@ onMounted(async () => {
       resetThemePreferenceToSystem()
       void loadExchangeRate()
       void loadNewsSummary()
+      if (route.path !== '/') void navigateTo('/')
       return
     }
     if (event === 'SIGNED_IN' && session) {
