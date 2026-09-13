@@ -45,6 +45,7 @@ import {
   validateInitialDate,
 } from './utils/portfolio'
 import { useInvestmentSupabase } from './utils/supabase'
+import { newsQueryForPortfolio, processNewsArticles } from './utils/news'
 import { normalizeGoalDraft, parseGoalRow } from './utils/goals'
 import {
   buildAssetSnapshotDetails,
@@ -177,6 +178,9 @@ interface NewsArticle {
   url: string
   publishedAt: string
   translatedTitle?: string
+  matchedHoldingLabels: string[]
+  relatedCount: number
+  relatedSources: string[]
 }
 
 interface NewsSummary {
@@ -1886,31 +1890,6 @@ function resetPreviewState(): void {
   snapshotError.value = ''
 }
 
-const newsTermsByHolding: Record<string, string[]> = {
-  'TW:0050': ['0050', '元大台灣50', '台灣50'],
-  'TW:2330': ['2330', '台積電', 'TSMC'],
-  'US:VOO': ['VOO', 'Vanguard S&P 500', 'S&P 500'],
-}
-
-function quoteNewsTerm(value: string): string {
-  const safeValue = value.replace(/["\\]/g, ' ').trim().slice(0, 40)
-  return safeValue ? `"${safeValue}"` : ''
-}
-
-function newsQueryForPortfolio(state: PortfolioState): string {
-  const groups = [...new Map(
-    state.holdings.slice(0, 8).map((holding) => {
-      const key = holdingKey(holding.market, holding.symbol)
-      const terms = newsTermsByHolding[key] ?? [holding.symbol]
-      return [key, terms.map(quoteNewsTerm).filter(Boolean)] as const
-    }),
-  ).values()]
-    .filter((terms) => terms.length > 0)
-    .map((terms) => `(${terms.join(' OR ')})`)
-
-  return groups.length > 0 ? groups.join(' OR ') : '"台股" OR "美股" OR "ETF"'
-}
-
 async function loadMarketPrices(state: PortfolioState): Promise<void> {
   if (quoteLoading.value) return
 
@@ -2281,15 +2260,19 @@ async function loadNewsSummary(): Promise<void> {
 
   try {
     const feed = await $fetch<{
-      articles: NewsArticle[]
+      articles: Omit<NewsArticle, 'matchedHoldingLabels' | 'relatedCount' | 'relatedSources'>[]
       fetchedAt: string
     }>('/api/news', {
       query: { q: newsQueryForPortfolio(portfolio.value) },
     })
-    newsArticles.value = feed.articles
+
+    // Raw news list is set before the AI call below, so a failed/slow AI summary never hides it —
+    // the AI's "今天的新聞摘要" conclusion is a separate concern from this article list.
+    const articles = processNewsArticles(feed.articles, portfolio.value, holdingNames)
+    newsArticles.value = articles
     newsFetchedAt.value = feed.fetchedAt
 
-    if (feed.articles.length === 0) {
+    if (articles.length === 0) {
       newsSummary.value = { ...defaultNewsSummary }
       return
     }
@@ -2301,10 +2284,10 @@ async function loadNewsSummary(): Promise<void> {
 
     const summary = await $fetch<NewsSummary>('/api/ai/news-summary', {
       method: 'POST',
-      body: { articles: feed.articles, aiPreferences: aiPreferences.value },
+      body: { articles, aiPreferences: aiPreferences.value },
     })
     newsSummary.value = summary
-    newsArticles.value = feed.articles.map((article, index) => ({
+    newsArticles.value = articles.map((article, index) => ({
       ...article,
       translatedTitle: summary.translatedTitles[index] || article.title,
     }))

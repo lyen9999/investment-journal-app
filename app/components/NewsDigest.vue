@@ -6,6 +6,9 @@ interface NewsArticle {
   url: string
   publishedAt: string
   translatedTitle?: string
+  matchedHoldingLabels: string[]
+  relatedCount: number
+  relatedSources: string[]
 }
 
 interface NewsSummary {
@@ -92,7 +95,13 @@ function formatDate(value: string): string {
       >
         <div>
           <strong>{{ article.translatedTitle || article.title }}</strong>
-          <span>{{ article.source || '來源未提供' }} · {{ formatDate(article.publishedAt) }}</span>
+          <span>
+            {{ article.source || '來源未提供' }} · {{ formatDate(article.publishedAt) }}
+            <template v-if="article.relatedCount > 1">· 共 {{ article.relatedCount }} 則相關報導</template>
+          </span>
+          <span v-if="article.matchedHoldingLabels.length > 0" class="news-holding-tags">
+            <span v-for="label in article.matchedHoldingLabels" :key="label" class="news-holding-tag">{{ label }}</span>
+          </span>
         </div>
         <span class="news-arrow" aria-hidden="true">↗</span>
       </a>
@@ -173,6 +182,21 @@ function formatDate(value: string): string {
 .news-card span {
   color: var(--quiet);
   font-family: var(--mono);
+  font-size: 9px;
+}
+
+.news-holding-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.news-holding-tag {
+  padding: 1px 6px;
+  border: 1px solid var(--line-light);
+  border-radius: 999px;
+  color: var(--ink);
+  font-family: var(--sans);
   font-size: 9px;
 }
 

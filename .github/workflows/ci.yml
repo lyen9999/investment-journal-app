@@ -38,6 +38,9 @@ jobs:
       - name: Check portfolio rules
         run: npm run check:portfolio
 
+      - name: Check news rules
+        run: npm run check:news
+
       - name: Build for production
         run: npm run build
 
