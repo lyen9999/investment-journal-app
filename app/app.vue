@@ -7,6 +7,7 @@ import AiConclusionTrace from './components/ai/AiConclusionTrace.vue'
 import DataExportPanel from './components/account/DataExportPanel.vue'
 import DataImportPanel from './components/account/DataImportPanel.vue'
 import QuoteSourcePreferences from './components/account/QuoteSourcePreferences.vue'
+import ThemePreferences from './components/account/ThemePreferences.vue'
 import AdminPanel from './components/admin/AdminPanel.vue'
 import GoalForm from './components/goals/GoalForm.vue'
 import GoalList from './components/goals/GoalList.vue'
@@ -81,6 +82,11 @@ import {
   type QuoteSourceKey,
   type QuoteSourcePreferences as QuoteSourcePreferenceState,
 } from './utils/quote-sources'
+import {
+  createDefaultThemePreference,
+  normalizeThemePreference,
+  type ThemePreference,
+} from './utils/theme-preferences'
 import { useMarketBackground } from './composables/useMarketBackground'
 import { useStockDetail } from './composables/useStockDetail'
 import {
@@ -572,7 +578,6 @@ const legacyJournalEntrySelect = 'id, entry_date, content, ai_summary, created_a
 
 type ModuleKey = LayoutModuleKey
 type RouteSection = 'today' | ModuleKey | 'technical-analysis' | 'account' | 'admin' | 'stock'
-type ThemePreference = 'light' | 'dark' | 'system'
 
 const route = useRoute()
 const routeSection = computed<RouteSection>(() => {
@@ -594,7 +599,7 @@ const routePageMeta = computed(() => {
     market: { kicker: '市場背景', title: '今天的市場大概是什麼天氣？', description: '看主要指標和資料日期，先了解背景，再決定要不要做什麼。' },
     'technical-analysis': { kicker: '技術分析', title: '把價格的變化攤開來看。', description: '用日、週、月線和常見指標觀察歷史資料，最多比較三個標的。' },
     stock: { kicker: '個股詳情', title: '把一檔標的看完整。', description: '查價格、持倉、筆記和交易紀錄，資料各自標示日期與來源。' },
-    account: { kicker: '我的帳號', title: '帳號和資料，都在這裡看。', description: '確認登入、儲存方式和帳號狀態。' },
+    account: { kicker: '我的帳號', title: '帳號和資料，都在這裡看。', description: '確認登入、帳號狀態，並調整你的個人偏好。' },
     admin: { kicker: '管理者', title: '管理帳號和系統設定。', description: '只處理使用權限與運作狀態，不查看投資內容。' },
   }
   return pages[routeSection.value]
@@ -1228,7 +1233,6 @@ watch(() => route.fullPath, async () => {
   draggedModule.value = null
   dropTargetModule.value = null
   moreMenuOpen.value = false
-  themeMenuOpen.value = false
   resetDashboardPointer()
   await nextTick()
   void setupScrollTrigger()
@@ -1402,29 +1406,18 @@ function openTodayConclusionSource(source: TodayConclusionSourceRef): void {
   scrollToTodayConclusionSource(source.sourceId === 'portfolio-cash-details' ? 'portfolio-cash-details' : 'portfolio-details')
 }
 
-const THEME_STORAGE_KEY = 'investment-journal-theme'
 const themePreference = shallowRef<ThemePreference>('system')
-const themeMenuOpen = shallowRef(false)
+const themePreferenceLoading = shallowRef(false)
+const themePreferenceSaving = shallowRef(false)
+const themePreferencePersistence = shallowRef<'local' | 'cloud'>('local')
+const themePreferenceMessage = shallowRef('')
+const themePreferenceError = shallowRef('')
 let themeMediaQuery: MediaQueryList | null = null
 
-const themePreferenceLabel = computed(() => ({
-  light: '淺色',
-  dark: '深色',
-  system: '依照裝置系統',
-}[themePreference.value]))
+const themePreferenceStorageLabel = computed(() => themePreferencePersistence.value === 'cloud' ? '登入後・雲端保存' : '目前裝置保存')
 
 function systemPrefersDark(): boolean {
   return typeof window !== 'undefined' && window.matchMedia?.('(prefers-color-scheme: dark)').matches === true
-}
-
-function readStoredThemePreference(): ThemePreference {
-  try {
-    const stored = window.localStorage.getItem(THEME_STORAGE_KEY)
-    if (stored === 'dark' || stored === 'light' || stored === 'system') return stored
-  } catch {
-    // Keep the default ('system') when local storage is unavailable.
-  }
-  return 'system'
 }
 
 function resolveTheme(preference: ThemePreference): 'light' | 'dark' {
@@ -1449,23 +1442,92 @@ function handleSystemThemeChange(): void {
   if (themePreference.value === 'system') theme.value = resolveTheme('system')
 }
 
-function setThemePreference(next: ThemePreference): void {
+function resetThemePreferenceToSystem(): void {
+  themePreference.value = createDefaultThemePreference()
+  applyThemeToDocument(themePreference.value)
+  themePreferencePersistence.value = 'local'
+  themePreferenceMessage.value = ''
+  themePreferenceError.value = ''
+}
+
+const themePreferenceStorageKey = (userId: string): string => `investment-journal-theme-preference-${userId}`
+
+function readLocalThemePreference(userId: string): ThemePreference {
+  try {
+    return normalizeThemePreference(window.localStorage.getItem(themePreferenceStorageKey(userId)))
+  } catch {
+    return createDefaultThemePreference()
+  }
+}
+
+function persistLocalThemePreference(userId: string, value: ThemePreference): void {
+  try {
+    window.localStorage.setItem(themePreferenceStorageKey(userId), value)
+  } catch {
+    // Keep the current preference in memory when local storage is unavailable.
+  }
+}
+
+async function loadCloudThemePreference(userId: string): Promise<void> {
+  if (!supabase) {
+    themePreference.value = readLocalThemePreference(userId)
+    applyThemeToDocument(themePreference.value)
+    themePreferencePersistence.value = 'local'
+    return
+  }
+
+  themePreferenceLoading.value = true
+  themePreferenceError.value = ''
+  try {
+    const { data, error } = await supabase
+      .from('user_display_preferences')
+      .select('theme_preference')
+      .eq('user_id', userId)
+      .maybeSingle()
+    if (error) throw error
+
+    const next = data ? normalizeThemePreference(data) : readLocalThemePreference(userId)
+    themePreference.value = next
+    applyThemeToDocument(next)
+    persistLocalThemePreference(userId, next)
+    themePreferencePersistence.value = 'cloud'
+  } catch {
+    const next = readLocalThemePreference(userId)
+    themePreference.value = next
+    applyThemeToDocument(next)
+    themePreferencePersistence.value = 'local'
+    themePreferenceError.value = '雲端主題偏好目前讀不到，先使用這台裝置的設定。'
+  } finally {
+    themePreferenceLoading.value = false
+  }
+}
+
+async function saveThemePreference(next: ThemePreference): Promise<void> {
   themePreference.value = next
   applyThemeToDocument(next)
+  themePreferenceMessage.value = ''
+  themePreferenceError.value = ''
+
+  const userId = currentUser.value?.id ?? null
+  if (userId) persistLocalThemePreference(userId, next)
+
+  themePreferenceSaving.value = true
   try {
-    window.localStorage.setItem(THEME_STORAGE_KEY, next)
+    if (themePreferencePersistence.value === 'cloud' && supabase && userId) {
+      const { error } = await supabase
+        .from('user_display_preferences')
+        .upsert({ user_id: userId, theme_preference: next, updated_at: new Date().toISOString() }, { onConflict: 'user_id' })
+      if (error) throw error
+    } else {
+      themePreferencePersistence.value = 'local'
+    }
+    themePreferenceMessage.value = '主題偏好已保存。'
   } catch {
-    // Keep the choice in memory when local storage is unavailable.
+    themePreferencePersistence.value = 'local'
+    themePreferenceError.value = '雲端保存不了，已先保存在這台裝置；新主題仍會套用。'
+  } finally {
+    themePreferenceSaving.value = false
   }
-  themeMenuOpen.value = false
-}
-
-function toggleThemeMenu(): void {
-  themeMenuOpen.value = !themeMenuOpen.value
-}
-
-function closeThemeMenu(): void {
-  themeMenuOpen.value = false
 }
 
 const quoteSourceLabel = computed(() => {
@@ -2479,11 +2541,13 @@ async function handleAuthenticatedSession(userId: string): Promise<void> {
     await loadCloudLayouts(userId)
     await loadCloudQuoteSourcePreferences(userId)
     await loadCloudAiPreferences(userId)
+    await loadCloudThemePreference(userId)
     await loadCloudPortfolio(userId)
   } else {
     loadLocalLayouts(null)
     loadLocalQuoteSourcePreferences(null)
     loadLocalAiPreferences(null)
+    resetThemePreferenceToSystem()
   }
 }
 
@@ -3988,8 +4052,7 @@ async function signOut(): Promise<void> {
 let authSubscription: { unsubscribe: () => void } | null = null
 
 onMounted(async () => {
-  themePreference.value = readStoredThemePreference()
-  applyThemeToDocument(themePreference.value)
+  resetThemePreferenceToSystem()
   if (typeof window !== 'undefined' && window.matchMedia) {
     themeMediaQuery = window.matchMedia('(prefers-color-scheme: dark)')
     themeMediaQuery.addEventListener('change', handleSystemThemeChange)
@@ -4016,6 +4079,7 @@ onMounted(async () => {
       loadLocalLayouts(null)
       loadLocalQuoteSourcePreferences(null)
       loadLocalAiPreferences(null)
+      resetThemePreferenceToSystem()
       void loadExchangeRate()
       void loadNewsSummary()
       return
@@ -4085,46 +4149,6 @@ onUnmounted(() => {
               <NuxtLink class="more-link" :class="{ 'more-link-active': routeSection === 'technical-analysis' }" to="/technical-analysis" role="menuitem">技術分析</NuxtLink>
               <NuxtLink v-if="currentUser" class="more-link" :class="{ 'more-link-active': routeSection === 'account' }" to="/account" role="menuitem">我的帳號</NuxtLink>
               <NuxtLink v-if="currentUser && isAdmin" class="more-link" :class="{ 'more-link-active': routeSection === 'admin' }" to="/admin" role="menuitem">管理帳號與系統</NuxtLink>
-            </div>
-          </div>
-          <div class="theme-menu" @mouseleave="closeThemeMenu">
-            <button
-              class="theme-button"
-              type="button"
-              :aria-label="`主題：${themePreferenceLabel}`"
-              :aria-expanded="themeMenuOpen"
-              aria-haspopup="true"
-              @click="toggleThemeMenu"
-            >
-              <svg v-if="themePreference === 'system'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="8.5"></circle><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" stroke="none"></path></svg>
-              <svg v-else-if="theme === 'dark'" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z"></path></svg>
-              <svg v-else width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="12" cy="12" r="4.2"></circle><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"></path></svg>
-            </button>
-            <div v-show="themeMenuOpen" class="more-panel theme-panel" role="menu" aria-label="主題選擇">
-              <button
-                type="button"
-                class="more-link"
-                :class="{ 'more-link-active': themePreference === 'light' }"
-                role="menuitemradio"
-                :aria-checked="themePreference === 'light'"
-                @click="setThemePreference('light')"
-              >淺色</button>
-              <button
-                type="button"
-                class="more-link"
-                :class="{ 'more-link-active': themePreference === 'dark' }"
-                role="menuitemradio"
-                :aria-checked="themePreference === 'dark'"
-                @click="setThemePreference('dark')"
-              >深色</button>
-              <button
-                type="button"
-                class="more-link"
-                :class="{ 'more-link-active': themePreference === 'system' }"
-                role="menuitemradio"
-                :aria-checked="themePreference === 'system'"
-                @click="setThemePreference('system')"
-              >依照裝置系統</button>
             </div>
           </div>
         </nav>
@@ -4210,9 +4234,35 @@ onUnmounted(() => {
         @mousemove="handleDashboardPointer"
         @mouseleave="resetDashboardPointer"
       >
+        <h2 v-if="routeSection === 'account'" class="account-section-title">帳號</h2>
         <AccountPanel
           v-if="routeSection === 'account'"
           @deleted="signOut"
+        />
+        <DataExportPanel
+          v-if="routeSection === 'account'"
+          :client="supabase"
+          :user-id="currentUser?.id ?? null"
+          :enabled="Boolean(currentUser && accountProfile?.status === 'active')"
+        />
+        <DataImportPanel
+          v-if="routeSection === 'account'"
+          :client="supabase"
+          :user-id="currentUser?.id ?? null"
+          :enabled="Boolean(currentUser && accountProfile?.status === 'active')"
+          @imported="handleDataImported"
+        />
+        <h2 v-if="routeSection === 'account'" class="account-section-title">偏好設定</h2>
+        <ThemePreferences
+          v-if="routeSection === 'account'"
+          :enabled="Boolean(currentUser && accountProfile?.status === 'active')"
+          :preference="themePreference"
+          :loading="themePreferenceLoading"
+          :saving="themePreferenceSaving"
+          :persistence-label="themePreferenceStorageLabel"
+          :message="themePreferenceMessage"
+          :error="themePreferenceError"
+          @save="saveThemePreference"
         />
         <QuoteSourcePreferences
           v-if="routeSection === 'account'"
@@ -4235,19 +4285,6 @@ onUnmounted(() => {
           :message="aiPreferenceMessage"
           :error="aiPreferenceError"
           @save="saveAiPreferences"
-        />
-        <DataExportPanel
-          v-if="routeSection === 'account'"
-          :client="supabase"
-          :user-id="currentUser?.id ?? null"
-          :enabled="Boolean(currentUser && accountProfile?.status === 'active')"
-        />
-        <DataImportPanel
-          v-if="routeSection === 'account'"
-          :client="supabase"
-          :user-id="currentUser?.id ?? null"
-          :enabled="Boolean(currentUser && accountProfile?.status === 'active')"
-          @imported="handleDataImported"
         />
         <AdminPanel
           v-if="routeSection === 'admin'"
@@ -5165,8 +5202,7 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
 }
 .nav-link:hover, .nav-link-active { color: var(--ink); }
 .nav-link-active::after { background: var(--green); }
-.more-menu, .theme-menu { position: relative; padding-bottom: 12px; margin-bottom: -12px; }
-.theme-panel { width: 160px; }
+.more-menu { position: relative; padding-bottom: 12px; margin-bottom: -12px; }
 .more-summary { cursor: pointer; }
 .more-summary::after { content: " ▾"; font-size: 10px; }
 .more-panel {
@@ -5180,11 +5216,11 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
   color: var(--ink); font-size: 12px;
 }
 .more-link:hover, .more-link-active { background: var(--green-soft); color: var(--green); }
-.theme-button, .account-button {
+.account-button {
   display: flex; align-items: center; justify-content: center;
   width: 40px; height: 40px; border-radius: 50%; color: var(--muted);
 }
-.theme-button:hover, .account-button:hover { color: var(--ink); background: var(--green-soft); }
+.account-button:hover { color: var(--ink); background: var(--green-soft); }
 
 .content { width: min(1100px, calc(100% - 48px)); margin: 0 auto; padding: 32px 0 96px; flex: 1; }
 
@@ -5219,6 +5255,8 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
 .dashboard.is-route-page > * { margin-top: 20px; }
 .dashboard.is-route-page > *:first-child { margin-top: 0; }
 .two-column, .lower-grid { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+.account-section-title { grid-column: 1 / -1; margin: 0; color: var(--quiet); font-size: 12px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
+.account-section-title:first-child { margin-top: 0; }
 @media (max-width: 900px) {
   .dashboard { grid-template-columns: minmax(0, 1fr); }
   .dashboard [data-module-key], .two-column > *, .lower-grid > * { grid-column: 1 / -1 !important; }
@@ -5475,8 +5513,8 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
 @media (max-width: 720px) {
   .header-inner { flex-direction: column; align-items: flex-start; gap: 8px; padding-top: 12px; padding-bottom: 8px; }
   .primary-nav { justify-content: flex-start; width: 100%; }
-  .more-menu, .theme-menu { position: static; }
-  .more-panel, .theme-panel { left: auto; right: 0; }
+  .more-menu { position: static; }
+  .more-panel { left: auto; right: 0; }
   .content { width: min(100% - 32px, 700px); padding-top: 24px; }
   .page-head { flex-direction: column; }
   .head-meta { align-items: flex-start; text-align: left; }

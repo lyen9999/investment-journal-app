@@ -263,6 +263,35 @@ create policy "Users can update their own AI preferences"
   using ((select auth.uid()) = user_id and public.is_active_account())
   with check ((select auth.uid()) = user_id and public.is_active_account());
 
+create table if not exists public.user_display_preferences (
+  user_id uuid primary key references auth.users(id) on delete cascade,
+  theme_preference text not null default 'system' check (theme_preference in ('light', 'dark', 'system')),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+alter table public.user_display_preferences enable row level security;
+
+revoke all on table public.user_display_preferences from anon, authenticated;
+grant select, insert, update on table public.user_display_preferences to authenticated;
+grant all on table public.user_display_preferences to service_role;
+
+drop policy if exists "Users can read their own display preferences" on public.user_display_preferences;
+create policy "Users can read their own display preferences"
+  on public.user_display_preferences for select to authenticated
+  using ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can create their own display preferences" on public.user_display_preferences;
+create policy "Users can create their own display preferences"
+  on public.user_display_preferences for insert to authenticated
+  with check ((select auth.uid()) = user_id and public.is_active_account());
+
+drop policy if exists "Users can update their own display preferences" on public.user_display_preferences;
+create policy "Users can update their own display preferences"
+  on public.user_display_preferences for update to authenticated
+  using ((select auth.uid()) = user_id and public.is_active_account())
+  with check ((select auth.uid()) = user_id and public.is_active_account());
+
 create table if not exists public.portfolios (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null unique references auth.users(id) on delete cascade,
