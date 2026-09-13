@@ -13,6 +13,7 @@
     "check:cash-dividends": "node --experimental-strip-types scripts/check-cash-dividends.ts",
     "check:corporate-events": "node --experimental-strip-types scripts/check-corporate-events.ts",
     "check:realized-pnl": "node --experimental-strip-types scripts/check-realized-pnl.ts",
+    "check:xirr": "node --experimental-strip-types scripts/check-xirr.ts",
     "check:snapshots": "node --experimental-strip-types scripts/check-snapshot-range.ts",
     "check:snapshot-attribution": "node --experimental-strip-types scripts/check-snapshot-attribution.ts",
     "check:export": "node --experimental-strip-types scripts/check-export.ts",

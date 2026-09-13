@@ -20,6 +20,7 @@ import CashDividendForm from './components/transactions/CashDividendForm.vue'
 import CashDividendList from './components/transactions/CashDividendList.vue'
 import CorporateEventForm from './components/transactions/CorporateEventForm.vue'
 import CorporateEventList from './components/transactions/CorporateEventList.vue'
+import AnnualizedReturnSummary from './components/transactions/AnnualizedReturnSummary.vue'
 import RealizedPnlSummary from './components/transactions/RealizedPnlSummary.vue'
 import TradeForm from './components/transactions/TradeForm.vue'
 import TransactionList from './components/transactions/TransactionList.vue'
@@ -34,6 +35,7 @@ import UiCard from './components/ui/Card.vue'
 import {
   assertCorporateEventAtOrAfterBaseline,
   assertTradeAtOrAfterBaseline,
+  calculateInvestmentReturn,
   calculatePortfolioSummary,
   calculateRealizedPnl,
   dateInTaipei,
@@ -1316,6 +1318,25 @@ const portfolioSummary = computed<PortfolioSummary | null>(() => {
 const realizedPnlReport = computed(() => initialPortfolio.value
   ? calculateRealizedPnl(initialPortfolio.value, transactions.value, initialPortfolioDate.value, corporateEvents.value)
   : null)
+
+const investmentReturnReport = computed(() => {
+  const summary = portfolioSummary.value
+  if (!initialPortfolio.value || !summary) return null
+
+  return calculateInvestmentReturn(
+    initialPortfolio.value,
+    transactions.value,
+    cashDividends.value,
+    corporateEvents.value,
+    initialPortfolioDate.value,
+    summary.stockValue,
+    new Date().toISOString(),
+    {
+      displayCurrency: summary.displayCurrency,
+      usdToTwd: effectiveUsdToTwd.value ?? 1,
+    },
+  )
+})
 
 const stockDetailHolding = computed(() => {
   const selection = stockSelection.value
@@ -4672,6 +4693,11 @@ onUnmounted(() => {
           <RealizedPnlSummary
             v-if="currentUser && initialPortfolio"
             :report="realizedPnlReport"
+          />
+
+          <AnnualizedReturnSummary
+            v-if="currentUser && initialPortfolio"
+            :report="investmentReturnReport"
           />
 
           <div class="cash-dividend-module">

@@ -377,3 +377,16 @@ flowchart LR
 - 提交交易成本／股利／已實現損益切片，並讓投資組合可選起算日重算；相關匯入匯出、表單、清單與檢查同步更新。
 - 12 個既有 check script、production build 與 diff 檢查通過；build 有約 612 KB client chunk 警告。
 - f6b74b7 已同步 origin/main，9d974db 仍只在本地、main ahead 1；Supabase、登入、匯入匯出與瀏覽器流程待驗證。
+
+## 2026-09-13
+### 原始紀錄（Phase 3 XIRR／年化報酬切片）
+- 完成：加入 `calculateXirr`（Newton-Raphson 求解，失敗退回二分逼近）與 `calculateInvestmentReturn`，把目前起算資產之後的買入、賣出、現金股利與除權息現金依實際日期整理成現金流，反推投入資金的年化報酬率；交易頁已實現損益摘要下方加入對應卡片。
+- 規則：帳上待用現金不計入投入成本或現金流，衡量的是投入股票部位的資金報酬，不是整個帳戶報酬；多幣別換算成單一顯示幣別時用目前匯率，屬既有簡化方式延伸；交易不足或現金流未變號時顯示「無法計算」，不假造數字。
+- 結果／證據：新增 `npm run check:xirr`（XIRR 公式回代驗證與現金流建構整合案例），與既有 `check:realized-pnl`、`check:portfolio`、`check:cash-dividends`、`check:corporate-events`、`npm run build`、`git diff --check` 均通過；build 仍有既有約 704 KB client chunk 警告。本專案未安裝 `vue-tsc`，build 不視為完整型別檢查。瀏覽器已確認未登入示範畫面與 `/transactions` 頁面渲染正常、無主控台錯誤；登入後實際交易資料下的數值與手機排版仍待驗收。
+- 下一步／未解決：使用者登入後以真實或測試交易資料核對 XIRR 數值是否符合預期，並確認手機版排版；本次尚未提交或 push。
+- AI 協作：確認手續費／交易稅、股利、已實現與未實現損益分開這四項已在先前 commit 完成後，只實作清單中尚缺的 XIRR／年化報酬；「投入資金報酬」口徑（排除閒置現金）由 AI 依現有資料模型（無獨立存提款交易型別）判斷後採用，已向使用者說明。
+
+### 每日摘要（AI 生成）
+- 加入投入資金 XIRR／年化報酬計算與交易頁摘要卡片，涵蓋買入、賣出、股利與除權息現金流。
+- 新增 `check:xirr` 測試與既有 check scripts、production build、diff 檢查通過；build 約 704 KB client chunk 警告。
+- 瀏覽器已確認頁面無錯誤；登入後實際數值與手機排版仍待驗證，本次尚未提交或 push。
