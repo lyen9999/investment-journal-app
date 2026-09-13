@@ -25,7 +25,8 @@
     "check:ai-traceability": "node --experimental-strip-types scripts/check-ai-traceability.ts",
     "check:account": "node --experimental-strip-types scripts/check-account.ts",
     "check:journal": "node --experimental-strip-types scripts/check-journal.ts",
-    "check:stock-detail": "node --experimental-strip-types scripts/check-stock-detail.ts"
+    "check:stock-detail": "node --experimental-strip-types scripts/check-stock-detail.ts",
+    "check:news": "node --experimental-strip-types scripts/check-news.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "2.112.3",
