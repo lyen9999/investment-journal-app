@@ -92,8 +92,9 @@ export function useCloudPreference<T>(createDefault: () => T) {
     status.error.value = ''
     status.saving.value = true
     try {
-      if (status.persistence.value === 'cloud' && handlers.isCloudAvailable() && userId) {
+      if (handlers.isCloudAvailable() && userId) {
         await handlers.writeCloud(userId, next)
+        status.persistence.value = 'cloud'
       } else {
         status.persistence.value = 'local'
       }

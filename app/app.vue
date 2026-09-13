@@ -609,7 +609,7 @@ const routePageMeta = computed(() => {
     'technical-analysis': { kicker: '技術分析', title: '把價格的變化攤開來看。', description: '用日、週、月線和常見指標觀察歷史資料，最多比較三個標的。' },
     stock: { kicker: '個股詳情', title: '把一檔標的看完整。', description: '查價格、持倉、筆記和交易紀錄，資料各自標示日期與來源。' },
     account: { kicker: '我的帳號', title: '帳號和資料，都在這裡看。', description: '確認登入、帳號狀態，並調整你的個人偏好。' },
-    admin: { kicker: '管理者', title: '管理帳號和系統設定。', description: '只處理使用權限與運作狀態，不查看投資內容。' },
+    admin: { kicker: '管理帳號與系統', title: '管理帳號和系統設定。', description: '只處理使用權限與運作狀態，不查看投資內容。' },
   }
   return pages[routeSection.value]
 })
@@ -627,6 +627,13 @@ const {
 const pageKicker = computed(() => routeSection.value === 'today'
   ? todayLabel.value
   : `投資日誌・${routePageMeta.value.kicker}`)
+
+// 「更多」收合了好幾個子頁面，只靠分頁列本身的「更多」兩個字，
+// 使用者在子頁面之間切換時完全看不出目前在看哪一個，只能回去看內文最上面那行小字。
+// 這裡讓分頁列在子頁面裡直接改標成「更多｜XX」，跟下拉選單裡的醒目樣式互相對應。
+const moreMenuSections: RouteSection[] = ['news', 'snapshots', 'transactions', 'attention', 'technical-analysis', 'account', 'admin']
+const isMoreSectionActive = computed(() => moreMenuSections.includes(routeSection.value))
+const moreSummaryLabel = computed(() => isMoreSectionActive.value ? `更多｜${routePageMeta.value.kicker}` : '更多')
 
 type LayoutOption = LayoutPreset | SavedLayout
 const defaultLayouts = createDefaultLayouts()
@@ -1548,6 +1555,19 @@ function quoteSourceStatus(key: string): string {
   return sourceOrderForMarket(market, quoteSourcePreferences.value)[0] === sourceKey
     ? '主要來源'
     : 'fallback'
+}
+
+// 示範模式的現價／損益是寫死的範例數字，從未真的打過報價 API，
+// 所以「行情來源」「資料日期」不能沿用「尚未取得」——那個字樣是給
+// 「已登入、但這次查詢失敗」用的錯誤狀態，混在示範資料上會讓人以為資料出錯。
+function holdingQuoteSourceLabel(key: string): string {
+  if (isPreviewPortfolio.value) return '示範資料'
+  return `${quoteSources.value[key] ?? '尚未取得'} · ${quoteSourceStatus(key)}`
+}
+
+function holdingQuoteDateLabel(key: string): string {
+  if (isPreviewPortfolio.value) return '示範資料，非即時行情'
+  return formatQuoteDataDate(quoteDataDates.value[key])
 }
 
 const currentTransactionCount = computed(() =>
@@ -2974,11 +2994,16 @@ async function summarizeJournalEntry(entry: JournalEntry): Promise<void> {
 
   try {
     const headers = await aiRequestHeaders()
-    const result = await $fetch<{ summary: string }>('/api/ai/journal-summary', {
-      method: 'POST',
-      headers,
-      body: { content: entry.content },
-    })
+    let result: { summary: string }
+    try {
+      result = await $fetch<{ summary: string }>('/api/ai/journal-summary', {
+        method: 'POST',
+        headers,
+        body: { content: entry.content },
+      })
+    } catch {
+      throw new Error('AI 筆記目前整理不了，請稍後再試。')
+    }
     const { data, error } = await supabase
       .from('journal_entries')
       .update({ ai_summary: result.summary })
@@ -3182,7 +3207,11 @@ async function saveDisplayCurrency(next: Currency): Promise<void> {
 }
 
 function toggleTradeForm(): void {
-  if (!initialPortfolio.value && currentUser.value) {
+  if (!currentUser.value) {
+    tradeError.value = '請先用 Google 登入，才能記交易。'
+    return
+  }
+  if (!initialPortfolio.value) {
     tradeError.value = '請先設定起始資產，才能開始記交易。'
     return
   }
@@ -4131,11 +4160,11 @@ onUnmounted(() => {
             <button
               type="button"
               class="nav-link more-summary"
-              :class="{ 'nav-link-active': ['news', 'snapshots', 'transactions', 'attention', 'technical-analysis', 'account', 'admin'].includes(routeSection) }"
+              :class="{ 'nav-link-active': isMoreSectionActive }"
               :aria-expanded="moreMenuOpen"
               aria-haspopup="true"
               @click="toggleMoreMenu"
-            >更多</button>
+            >{{ moreSummaryLabel }}</button>
             <div v-show="moreMenuOpen" class="more-panel" role="menu" aria-label="更多功能" @click="closeMoreMenu">
               <NuxtLink class="more-link" :class="{ 'more-link-active': routeSection === 'news' }" to="/news" role="menuitem">新聞整理</NuxtLink>
               <NuxtLink class="more-link" :class="{ 'more-link-active': routeSection === 'snapshots' }" to="/snapshots" role="menuitem">資產快照</NuxtLink>
@@ -4519,8 +4548,8 @@ onUnmounted(() => {
                     <strong>{{ holdingNames[holdingKey(holding.market, holding.symbol)] ?? holding.symbol }}</strong>
                     <span>{{ holding.symbol }} · 持有 {{ formatQuantity(holding.quantity) }} 股</span>
                     <span>現價 {{ formatMoney(holding.currentPrice, holding.currency) }} · 平均成本 {{ formatMoney(holding.averageCost, holding.currency) }}</span>
-                    <span>行情來源 {{ quoteSources[holdingKey(holding.market, holding.symbol)] ?? '尚未取得' }} · {{ quoteSourceStatus(holdingKey(holding.market, holding.symbol)) }}</span>
-                    <span>資料日期 {{ formatQuoteDataDate(quoteDataDates[holdingKey(holding.market, holding.symbol)]) }}</span>
+                    <span>行情來源 {{ holdingQuoteSourceLabel(holdingKey(holding.market, holding.symbol)) }}</span>
+                    <span>資料日期 {{ holdingQuoteDateLabel(holdingKey(holding.market, holding.symbol)) }}</span>
                     <span v-if="quoteStaleKeys.has(holdingKey(holding.market, holding.symbol))" class="holding-warning">行情日期比較早</span>
                   </div>
                   <div class="holding-value">

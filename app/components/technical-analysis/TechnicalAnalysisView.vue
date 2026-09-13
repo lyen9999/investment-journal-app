@@ -321,13 +321,28 @@ select:focus-visible { outline: 2px solid var(--sky); outline-offset: 2px; }
   .technical-page-intro h2 { font-size: 25px; }
   .technical-page-mark { width: 48px; height: 48px; }
   .technical-controls { align-items: stretch; flex-direction: column; gap: 13px; }
-  .technical-control-buttons { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }
-  .technical-control-buttons::-webkit-scrollbar { display: none; }
+  .technical-control-buttons,
+  .technical-indicator-buttons {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+    /* 這排選項在窄螢幕會左右滑；原生捲軸被隱藏，改用左右淡出＋陰影提示還能往哪滑，
+       捲到底時該側的陰影會自動消失，內容沒超出寬度時兩側都不會出現。
+       用 background 簡寫每層自帶 position/size/repeat/attachment，
+       position 不能寫在 background-image 裡（那樣整個值會直接判定失效）。 */
+    background:
+      linear-gradient(to right, var(--card) 30%, rgba(0, 0, 0, 0)) left / 24px 100% no-repeat local,
+      linear-gradient(to left, var(--card) 30%, rgba(0, 0, 0, 0)) right / 24px 100% no-repeat local,
+      radial-gradient(farthest-side at 0% 50%, rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0)) left / 10px 100% no-repeat scroll,
+      radial-gradient(farthest-side at 100% 50%, rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0)) right / 10px 100% no-repeat scroll;
+  }
+  .technical-control-buttons::-webkit-scrollbar,
+  .technical-indicator-buttons::-webkit-scrollbar { display: none; }
   .technical-choice { flex: 0 0 auto; }
   .technical-refresh-button { width: 100%; margin-left: 0; }
   .technical-indicators { align-items: flex-start; flex-direction: column; gap: 8px; }
-  .technical-indicator-buttons { flex-wrap: nowrap; width: calc(100% + 2px); overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }
-  .technical-indicator-buttons::-webkit-scrollbar { display: none; }
+  .technical-indicator-buttons { width: calc(100% + 2px); }
   .technical-indicator-button { flex: 0 0 auto; }
   .technical-status { align-items: flex-start; flex-wrap: wrap; }
   .technical-status-time { width: 100%; margin-left: 15px; }

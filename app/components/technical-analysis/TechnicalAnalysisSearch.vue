@@ -232,7 +232,22 @@ function submitSearch(): void {
   .technical-search { padding: 18px; }
   .technical-search-form { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); }
   .technical-add-button { grid-column: 1 / -1; width: 100%; }
-  .technical-suggestions { flex-wrap: nowrap; margin-right: -18px; padding-right: 18px; overflow-x: auto; scrollbar-width: none; }
+  .technical-suggestions {
+    flex-wrap: nowrap;
+    margin-right: -18px;
+    padding-right: 18px;
+    overflow-x: auto;
+    scrollbar-width: none;
+    /* 手機上這排是可以左右滑的；原生捲軸被隱藏，改用左右淡出＋陰影當提示，
+       捲到底時該側的陰影會自動消失，滑到一半兩側都會出現。
+       用 background 簡寫每層自帶 position/size/repeat/attachment，
+       position 不能寫在 background-image 裡（那樣整個值會直接判定失效）。 */
+    background:
+      linear-gradient(to right, var(--card) 30%, rgba(0, 0, 0, 0)) left / 24px 100% no-repeat local,
+      linear-gradient(to left, var(--card) 30%, rgba(0, 0, 0, 0)) right / 24px 100% no-repeat local,
+      radial-gradient(farthest-side at 0% 50%, rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0)) left / 10px 100% no-repeat scroll,
+      radial-gradient(farthest-side at 100% 50%, rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0)) right / 10px 100% no-repeat scroll;
+  }
   .technical-suggestions::-webkit-scrollbar { display: none; }
   .technical-suggestion { flex: 0 0 auto; }
 }

@@ -212,8 +212,13 @@ function deleteCurrent(): void {
 .layout-preset-button { display: grid; gap: 4px; text-align: left; }
 .layout-preset-button strong { font-size: 12px; }
 .layout-preset-button span { color: var(--muted); font-size: 10px; line-height: 1.45; }
-.layout-preset-button:hover, .layout-preset-button:focus-visible, .layout-secondary-button:hover, .layout-secondary-button:focus-visible, .layout-save-form button:hover, .layout-rename-form button:hover { border-color: var(--green); background: var(--green-soft); color: var(--green); }
+.layout-secondary-button:hover, .layout-secondary-button:focus-visible, .layout-save-form button:hover, .layout-rename-form button:hover { border-color: var(--green); background: var(--green-soft); color: var(--green); }
+/* 這排卡片可能同時存在「滑鼠停留／鍵盤聚焦」跟「真正已選取」兩種狀態，
+   兩者視覺一定要分得開，不然使用者會看不出目前實際套用的是哪一個版面。
+   停留／聚焦只給邊框提示；已選取才會有底色跟粗體綠字。 */
+.layout-preset-button:hover, .layout-preset-button:focus-visible { border-color: var(--green); }
 .layout-preset-active { border-color: var(--green); background: var(--green-soft); }
+.layout-preset-active strong { color: var(--green); }
 .layout-preset-button:disabled, .layout-secondary-button:disabled, .layout-save-form button:disabled, .layout-rename-form button:disabled, .layout-danger-zone button:disabled { cursor: not-allowed; opacity: .55; }
 .layout-save-form button:not(:disabled) { cursor: var(--cur-add, pointer); }
 .layout-rename-form button:not(:disabled) { cursor: var(--cur-edit, pointer); }
