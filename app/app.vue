@@ -5293,6 +5293,8 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
 @media (max-width: 720px) {
   .header-inner { flex-direction: column; align-items: flex-start; gap: 8px; padding-top: 12px; padding-bottom: 8px; }
   .primary-nav { justify-content: flex-start; width: 100%; }
+  .more-menu, .theme-menu { position: static; }
+  .more-panel, .theme-panel { left: auto; right: 0; }
   .content { width: min(100% - 32px, 700px); padding-top: 24px; }
   .page-head { flex-direction: column; }
   .head-meta { align-items: flex-start; text-align: left; }
