@@ -310,7 +310,7 @@ const watchConditionSelect = 'id, market, symbol, target_type, condition_type, t
 const assetSnapshotSelect = 'id, snapshot_date, base_currency, usd_to_twd, exchange_rate_date, exchange_rate_source, total_value, total_unrealized_pnl, stock_value, cash_value, source, change_breakdown, created_at'
 
 useHead({
-  title: '今日一覽｜投資日誌',
+  title: '盤根｜我的投資日誌',
   meta: [
     {
       name: 'description',
@@ -4250,7 +4250,7 @@ onUnmounted(() => {
               <path d="M8.6 18.5h6.8" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
             </svg>
           </span>
-          <span class="brand-name">我的投資日誌</span>
+          <span class="brand-name">盤根｜我的投資日誌</span>
         </NuxtLink>
         <div class="header-actions">
         <nav class="primary-nav" data-tour-primary-nav aria-label="主要導覽" @scroll="closeMoreMenu">
