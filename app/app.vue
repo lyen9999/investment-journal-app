@@ -681,6 +681,12 @@ function closeMoreMenu(): void {
   moreMenuOpen.value = false
 }
 
+function handleMoreMenuHover(open: boolean): void {
+  // 手機版的面板是 fixed，觸控／響應式點擊不應再由 hover 事件反向關閉它。
+  if (typeof window !== 'undefined' && window.innerWidth <= 720) return
+  moreMenuOpen.value = open
+}
+
 function toggleMoreMenu(): void {
   if (!moreMenuOpen.value) updateMorePanelPosition()
   moreMenuOpen.value = !moreMenuOpen.value
@@ -4262,8 +4268,8 @@ onUnmounted(() => {
           <NuxtLink class="nav-link" :class="{ 'nav-link-active': routeSection === 'market' }" to="/market" :aria-current="routeSection === 'market' ? 'page' : undefined">市場背景</NuxtLink>
           <div
             class="more-menu"
-            @mouseenter="moreMenuOpen = true"
-            @mouseleave="moreMenuOpen = false"
+            @mouseenter="handleMoreMenuHover(true)"
+            @mouseleave="handleMoreMenuHover(false)"
           >
             <button
               ref="moreSummaryRef"
