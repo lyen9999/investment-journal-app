@@ -5436,7 +5436,7 @@ h1, h2, h3 { font-family: var(--serif); font-weight: 500; margin: 0; }
 .theme-toggle-icon { width: 17px; height: 17px; }
 
 /* ---------- 帳號選單 ---------- */
-.account-menu { position: relative; }
+.account-menu { position: relative; padding-bottom: 10px; margin-bottom: -10px; }
 .account-avatar-button {
   position: relative;
   display: flex; align-items: center; justify-content: center;
